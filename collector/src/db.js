@@ -36,6 +36,13 @@ export class Db {
     return this.req('POST', table, rows, { Prefer: 'return=minimal' });
   }
 
+  /** Einfügen oder bei gleichem Schlüssel (onConflict, z. B. 'quelle,quelle_id') aktualisieren. */
+  upsert(table, rows, onConflict) {
+    return this.req('POST', `${table}?on_conflict=${encodeURIComponent(onConflict)}`, rows, {
+      Prefer: 'resolution=merge-duplicates,return=minimal',
+    });
+  }
+
   update(table, filter, patch) {
     return this.req('PATCH', `${table}?${filter}`, patch, { Prefer: 'return=minimal' });
   }

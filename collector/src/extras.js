@@ -21,10 +21,14 @@ export async function readOutdoorTemp({ lat, lon, timeoutMs = 8000 }) {
  * Liefert Watt (Summe) oder wirft einen Fehler.
  */
 export async function readEvccChargePower({ url, timeoutMs = 4000 }) {
+  return evccChargePowerFromState(await readEvccState({ url, timeoutMs }));
+}
+
+/** Ganzer evcc-Status (/api/state) – für Ladeleistung und Tesla-Daten aus einer Abfrage (ab 0.18). */
+export async function readEvccState({ url, timeoutMs = 4000 }) {
   const res = await fetch(`${url.replace(/\/$/, '')}/api/state`, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`evcc ${res.status}`);
-  const j = await res.json();
-  return evccChargePowerFromState(j);
+  return res.json();
 }
 
 export function evccChargePowerFromState(j) {
