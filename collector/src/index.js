@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { readFenecon } from './fenecon.js';
 import { LoxoneClient, readRoom } from './loxone.js';
 import { Db } from './db.js';
-import { readOutdoorTemp, readEvccChargePower } from './extras.js';
+import { readOutdoorTemp, readEvccState, evccChargePowerFromState } from './extras.js';
+import { TeslaSync } from './tesla.js';
 import { readFemsForecast } from './fems-rest.js';
 import { Planer } from './planer.js';
 import { planStandAus, planAnwenden, grenzeAus, pvFreiAus } from './plan.js';
@@ -16,7 +17,7 @@ import {
   shouldCaptureDayContext, allocateRooms, trackHeatRuns, dayModeOf, PV_FULL, localMinutes, haltezeitOf,
 } from './logic.js';
 
-const VERSION = '0.15.0';
+const VERSION = '0.18.0';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.STATE_DIR || path.join(here, '..', 'state');
 const cacheFile = path.join(stateDir, 'cache.json');
@@ -54,6 +55,8 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 const db = new Db(cfg.supabase);
 const lox = new LoxoneClient(cfg.loxone);
 // Planer der Auto-Steuerung (Schattenbetrieb, ab 0.12) – PLANER=off schaltet das Anstoßen ab
+// Tesla-Daten aus evcc nach Supabase (ab 0.18) – TESLA=off schaltet das ab
+const tesla = new TeslaSync({ db, evccUrl: env.TESLA === 'off' ? null : cfg.evccUrl, log });
 const planer = new Planer({ url: env.PLANER === 'off' ? null : cfg.supabase.url, key: cfg.supabase.key, log });
 
 // Laufzeitzustand
@@ -350,9 +353,11 @@ async function tick() {
     }
   }
   let carW = null;
+  let evccState = null;
   if (cfg.evccUrl) {
     try {
-      carW = await readEvccChargePower({ url: cfg.evccUrl });
+      evccState = await readEvccState({ url: cfg.evccUrl });
+      carW = evccChargePowerFromState(evccState);
       lastCarW = carW;
       evccWarned = false;
     } catch (e) {
@@ -360,6 +365,10 @@ async function tick() {
       evccWarned = true;
     }
   }
+
+  // 4b) Tesla-Daten aus evcc (Ladungen + letzter Stand) – Warnung, wenn evcc das Auto nicht erreicht
+  const teslaWarnung = await tesla.tick({ now, state: evccState });
+  if (teslaWarnung) errors.push(teslaWarnung);
 
   // 5) Speichern
   if (latest) {
