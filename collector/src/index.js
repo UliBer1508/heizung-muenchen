@@ -18,7 +18,7 @@ import {
   shouldCaptureDayContext, allocateRooms, trackHeatRuns, dayModeOf, PV_FULL, localMinutes, haltezeitOf,
 } from './logic.js';
 
-const VERSION = '0.19.0';
+const VERSION = '0.19.1';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.STATE_DIR || path.join(here, '..', 'state');
 const cacheFile = path.join(stateDir, 'cache.json');
@@ -378,13 +378,6 @@ async function tick() {
   const teslaWarnung = await tesla.tick({ now, state: evccState });
   if (teslaWarnung) errors.push(teslaWarnung);
 
-  // 4c) Wärmepumpe: Befehle aus der App schreiben, alle Register lesen, Ereignisse (Fehler hier stören die Steuerung nicht)
-  try {
-    await wp.tick({ now });
-  } catch (e) {
-    log('Wärmepumpe:', e.message);
-  }
-
   // 5) Speichern
   if (latest) {
     const row = {
@@ -503,9 +496,32 @@ async function main() {
       log('Unerwarteter Fehler:', e.stack || e.message);
     }
   };
-  await run();
-  if (once) return;
-  setInterval(run, cfg.intervalMs);
+  // Wärmepumpe im eigenen Takt (0.19.1): unabhängig von Loxone und FENECON – hängt Loxone (Timeouts je Raum),
+  // dauert ein Heizungs-Lauf Minuten, die Wärmepumpe wird trotzdem jede Minute gelesen und Befehle laufen sofort.
+  let wpLaeuft = false;
+  const runWp = async () => {
+    if (wpLaeuft || !wp.enabled) return;
+    wpLaeuft = true;
+    try {
+      await wp.tick({ now: new Date() });
+    } catch (e) {
+      log('Wärmepumpe:', e.message);
+    } finally {
+      wpLaeuft = false;
+    }
+  };
+  // Heizungs-Lauf nie doppelt starten, wenn der vorige noch läuft (z. B. Loxone-Timeouts)
+  let laeuft = false;
+  const runOnce = async () => {
+    if (laeuft) { log('Voriger Lauf noch nicht fertig – dieser Takt wird übersprungen'); return; }
+    laeuft = true;
+    try { await run(); } finally { laeuft = false; }
+  };
+  runWp();
+  await runOnce();
+  if (once) { await runWp(); return; }
+  setInterval(runOnce, cfg.intervalMs);
+  setInterval(runWp, cfg.intervalMs);
 }
 
 main();
