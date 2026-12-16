@@ -196,9 +196,19 @@ async function tick() {
   let loxoneOk = true;
   const roomRows = [];
   const items = [];
+  // 0.19.1: antwortet der Miniserver beim ersten Raum gar nicht (nur Timeouts), die übrigen Räume in diesem Lauf
+  // nicht mehr abfragen und nichts schreiben – sonst dauert ein Lauf bei 17 Räumen × 3 Werten × 5 s mehrere Minuten.
+  let loxoneWeg = false;
   for (const room of cache.rooms) {
-    const state = await readRoom(lox, room);
-    if (state.errors.length) {
+    const state = loxoneWeg
+      ? { roomId: room.id, temp: null, setpoint: null, valve: null, errors: [] }
+      : await readRoom(lox, room);
+    if (!loxoneWeg && state.errors.length && state.temp == null && state.setpoint == null && state.valve == null
+      && state.errors.every((m) => /timeout|aborted|ECONN|EHOST|fetch failed/i.test(m))) {
+      loxoneWeg = true;
+      loxoneOk = false;
+      errors.push(`Loxone (${cfg.loxone.host}) antwortet nicht – Räume in diesem Lauf übersprungen (${state.errors[0]})`);
+    } else if (state.errors.length) {
       loxoneOk = false;
       errors.push(...state.errors.map((m) => `${room.name}: ${m}`));
     }
@@ -288,7 +298,7 @@ async function tick() {
     const lw = lastWritten.get(room.id);
     let written = false;
 
-    if (settings.automation_enabled && needsWrite({
+    if (!loxoneWeg && settings.automation_enabled && needsWrite({
       target: t.target, loxoneSetpoint: state.setpoint, lastWrittenAt: lw?.at, now,
     })) {
       const reason = t.reason || house.reason;
