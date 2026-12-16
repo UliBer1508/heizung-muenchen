@@ -8,11 +8,13 @@ import SystemStatusButton from './SystemStatus.jsx';
 import Ki, { useKiOpen } from './Ki.jsx';
 import AutoSteuerung from './auto/AutoSteuerung.jsx';
 import AlexaVerknuepfen from './AlexaVerknuepfen.jsx';
+import Waermepumpe from './Waermepumpe.jsx';
 
 const ICONS = {
   auto: <path d="M4 4v15h16M7 15l4-5 3 3 5-6" />,
   overview: <path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />,
   analyse: <path d="M4 19h16M6 16l4-5 3 3 5-7" />,
+  wp: <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="10" cy="12" r="3.5" /><path d="M16 9h2M16 12h2M16 15h2" /></>,
   ki: <path d="M12 3l1.8 4.6L18.5 9.5l-4.7 1.9L12 16l-1.8-4.6L5.5 9.5l4.7-1.9zM19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" />,
   log: <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" />,
   settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>,
@@ -22,6 +24,8 @@ const ICONS = {
 const TABS = [
   { id: 'auto', label: 'Auto-Steuerung', kurz: 'Auto' },
   { id: 'overview', label: 'Übersicht' },
+  // Wärmepumpe Weishaupt WBB 12 über Modbus (16.12.2026)
+  { id: 'wp', label: 'Wärmepumpe', kurz: 'WP' },
   { id: 'analyse', label: 'Analyse' },
   { id: 'ki', label: 'KI' },
   { id: 'log', label: 'Protokoll' },
@@ -153,6 +157,7 @@ function Shell({ session }) {
         )}
         {live.data && tab === 'auto' && <AutoSteuerung data={live.data} reload={live.reload} kiOffen={ki.suggestions} onNavigate={gehZu} />}
         {live.data && tab === 'overview' && <Overview data={live.data} reload={live.reload} />}
+        {live.data && tab === 'wp' && <Waermepumpe settings={live.data.settings} />}
         {live.data && tab === 'analyse' && <Analyse settings={live.data.settings} rooms={live.data.rooms} />}
         {live.data && tab === 'ki' && <Ki rooms={live.data.rooms} onChanged={() => { ki.reload(); live.reload(); }} />}
         {live.data && tab === 'log' && <Log data={live.data} />}

@@ -9,6 +9,7 @@ import { LoxoneClient, readRoom } from './loxone.js';
 import { Db } from './db.js';
 import { readOutdoorTemp, readEvccState, evccChargePowerFromState } from './extras.js';
 import { TeslaSync } from './tesla.js';
+import { WaermepumpeSync } from './waermepumpe.js';
 import { readFemsForecast } from './fems-rest.js';
 import { Planer } from './planer.js';
 import { planStandAus, planAnwenden, grenzeAus, pvFreiAus } from './plan.js';
@@ -17,7 +18,7 @@ import {
   shouldCaptureDayContext, allocateRooms, trackHeatRuns, dayModeOf, PV_FULL, localMinutes, haltezeitOf,
 } from './logic.js';
 
-const VERSION = '0.18.0';
+const VERSION = '0.19.0';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.STATE_DIR || path.join(here, '..', 'state');
 const cacheFile = path.join(stateDir, 'cache.json');
@@ -49,6 +50,12 @@ const cfg = {
   },
   weather: env.WEATHER === 'off' ? null : { lat: Number(env.WEATHER_LAT || 48.14), lon: Number(env.WEATHER_LON || 11.58) },
   evccUrl: env.EVCC_URL === '' ? null : (env.EVCC_URL || 'http://localhost:7070'),
+  // Wärmepumpe Weishaupt WBB 12 über Modbus TCP (ab 0.19) – WP=off schaltet das ab
+  wp: env.WP === 'off' ? null : {
+    host: env.WP_HOST || '192.168.188.141',
+    port: Number(env.WP_PORT || 502),
+    unitId: Number(env.WP_UNIT_ID || 1),
+  },
 };
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -57,6 +64,7 @@ const lox = new LoxoneClient(cfg.loxone);
 // Planer der Auto-Steuerung (Schattenbetrieb, ab 0.12) – PLANER=off schaltet das Anstoßen ab
 // Tesla-Daten aus evcc nach Supabase (ab 0.18) – TESLA=off schaltet das ab
 const tesla = new TeslaSync({ db, evccUrl: env.TESLA === 'off' ? null : cfg.evccUrl, log });
+const wp = new WaermepumpeSync({ db, ...(cfg.wp || { host: null }), log, version: VERSION });
 const planer = new Planer({ url: env.PLANER === 'off' ? null : cfg.supabase.url, key: cfg.supabase.key, log });
 
 // Laufzeitzustand
@@ -370,6 +378,13 @@ async function tick() {
   const teslaWarnung = await tesla.tick({ now, state: evccState });
   if (teslaWarnung) errors.push(teslaWarnung);
 
+  // 4c) Wärmepumpe: Befehle aus der App schreiben, alle Register lesen, Ereignisse (Fehler hier stören die Steuerung nicht)
+  try {
+    await wp.tick({ now });
+  } catch (e) {
+    log('Wärmepumpe:', e.message);
+  }
+
   // 5) Speichern
   if (latest) {
     const row = {
@@ -467,6 +482,7 @@ async function tick() {
     await safeDb('cleanup', async () => {
       await db.delete('muc_energy_readings', `ts=lt.${before}`);
       await db.delete('muc_room_readings', `ts=lt.${before}`);
+      if (wp.enabled) await db.delete('muc_wp_readings', `ts=lt.${before}`).catch(() => {});
     });
   }
 
