@@ -1,0 +1,485 @@
+// Tab „Wärmepumpe“ (16.12.2026) – Weishaupt Biblock WBB 12 über Modbus TCP
+// Uli 16.12.2026: „WP-Dashboard, mit dem wir auslesen und einstellen können, danach die PV-Überschuss-Steuerung“.
+// Doku: doc/WAERMEPUMPE-2026-12-16.md · Daten: migration-022 (muc_wp_status, muc_wp_readings, muc_wp_events, muc_wp_commands)
+// Lesen: der Collector fragt jede Minute alle Register ab. Schreiben: nur über muc_wp_befehl() – der Collector schreibt,
+// liest zurück und meldet das Ergebnis. Alle Einstellungen außer SollwertPV gehen ins EEPROM der Wärmepumpe.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ResponsiveContainer, ComposedChart, Line, Area, XAxis, YAxis, Tooltip, CartesianGrid, Legend, ReferenceArea,
+} from 'recharts';
+import { supabase } from './supabase.js';
+import { Klappkarte } from './Klapp.jsx';
+import { fmtDateTime, fmtT } from './lib.js';
+
+export const WP_STATUS = [
+  'Undefiniert', 'Relaistest', 'Notaus', 'Diagnose', 'Handbetrieb', 'Handbetrieb Heizen', 'Handbetrieb Kühlen',
+  'Manueller Abtaubetrieb', 'Abtauen', '2. Wärmeerzeuger', 'EVU-Sperre', 'SG-Tarif', 'SG maximal', 'Tarifladung',
+  'Erhöhter Betrieb', 'Standzeit', 'Standby', 'Spülbetrieb', 'Frostschutz', 'Heizbetrieb', 'Warmwasser',
+  'Legionellenschutz', 'Umschaltung Heizen/Kühlen', 'Kühlbetrieb', 'Passive Kühlung', 'Sommerbetrieb', 'Schwimmbad',
+  'Urlaub', 'Estrich', 'Gesperrt', 'Sperre Außentemperatur', 'Sperre Sommer', 'Sperre Winter', 'Einsatzgrenze',
+  'Heizkreis-Sperre', 'Bereitschaft', 'Regenerativ', 'SG-Ready 3 Heizen', 'SG-Ready 3 Kühlen', 'SG-Ready 3 Warmwasser',
+  'SG-Ready 4 Heizen', 'SG-Ready 4 Kühlen', 'SG-Ready 4 Warmwasser', 'Ölrückführung',
+];
+const statusText = (n) => (n == null ? '–' : WP_STATUS[n] || `Status ${n}`);
+const SPERRE = new Set([2, 10, 29, 30, 33, 34]);
+const LAEUFT = new Set([5, 8, 14, 19, 20, 21, 37, 39, 40, 42]);
+
+/** Ton für den Betriebsstatus: läuft (grün), Sperre (rot), sonst neutral */
+function statusTon(n, stoerung) {
+  if (stoerung) return 'rose';
+  if (SPERRE.has(n)) return 'rose';
+  if (LAEUFT.has(n)) return 'green';
+  return 'neutral';
+}
+
+const SYS = [[0, 'Automatik'], [1, 'Heizen'], [3, 'Sommer'], [4, 'Standby']];
+const HK = [[0, 'Automatik'], [1, 'Komfort'], [2, 'Normal'], [3, 'Absenk'], [4, 'Standby']];
+const TEMPS = [
+  { reg: 41105, key: 'hk1_komfort', label: 'Raumsoll Komfort', min: 10, max: 28 },
+  { reg: 41106, key: 'hk1_normal', label: 'Raumsoll Normal', min: 10, max: 28 },
+  { reg: 41107, key: 'hk1_absenk', label: 'Raumsoll Absenk', min: 10, max: 28 },
+  { reg: 42103, key: 'ww_normal', label: 'Warmwasser Normal', min: 30, max: 60 },
+  { reg: 42104, key: 'ww_absenk', label: 'Warmwasser Absenk', min: 30, max: 60 },
+];
+const CMD_STATUS = { offen: ['wartet', 'sun'], erledigt: ['erledigt', 'green'], fehler: ['Fehler', 'rose'], ersetzt: ['ersetzt', 'neutral'], abgelaufen: ['abgelaufen', 'rose'] };
+const EV_TON = { verbunden: 'green', getrennt: 'rose', stoerung: 'rose', stoerung_weg: 'green', status: 'neutral', einstellung: 'sun', fehler: 'rose' };
+const EV_LABEL = { verbunden: 'Verbunden', getrennt: 'Getrennt', stoerung: 'Störung', stoerung_weg: 'Störung weg', status: 'Betrieb', einstellung: 'Einstellung', fehler: 'Fehler' };
+
+const num = (v) => (v == null ? null : Number(v));
+const zahl = (v, d = 1) => (v == null ? '–' : Number(v).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d }));
+const ago = (ts) => {
+  if (!ts) return 'nie';
+  const s = Math.max(0, Math.round((Date.now() - new Date(ts)) / 1000));
+  if (s < 90) return `vor ${s} s`;
+  const m = Math.round(s / 60);
+  return m < 120 ? `vor ${m} min` : `seit ${fmtDateTime(ts)}`;
+};
+/** Heute 00:00 Uhr Berliner Zeit */
+const berlinMitternacht = () => {
+  const jetzt = new Date();
+  const tag = jetzt.toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' });
+  const off = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Berlin', timeZoneName: 'longOffset' })
+    .formatToParts(jetzt).find((p) => p.type === 'timeZoneName')?.value.replace('GMT', '') || '+01:00';
+  const d = new Date(`${tag}T00:00:00${off}`);
+  return Number.isNaN(d.getTime()) ? new Date(jetzt - 24 * 3600e3) : d;
+};
+
+function useWpDaten(settings) {
+  const [d, setD] = useState(null);
+  const [error, setError] = useState(null);
+  const load = useCallback(async () => {
+    const seit = new Date(Date.now() - 24 * 3600e3).toISOString();
+    const heute = berlinMitternacht();
+    const [st, rd, ev, cmd, en] = await Promise.all([
+      supabase.from('muc_wp_status').select('*').eq('id', 1).maybeSingle(),
+      supabase.from('muc_wp_readings').select('ts,aussen_c,status_wp,stoerung,leistung_pct,vorlauf_c,ruecklauf_c,ww_ist_c,sollwert_pv_w')
+        .gte('ts', seit).order('ts', { ascending: true }).limit(2000),
+      supabase.from('muc_wp_events').select('*').order('ts', { ascending: false }).limit(40),
+      supabase.from('muc_wp_commands').select('*').order('id', { ascending: false }).limit(12),
+      supabase.from('muc_energy_readings').select('ts,consumption_w,car_w').gte('ts', heute.toISOString()).order('ts').limit(1600),
+    ]);
+    const err = [st, rd, ev, cmd].find((r) => r.error);
+    if (err) { setError(err.error.message); return; }
+    // geschätzter Heizstrom heute: Verbrauch − Auto − Grundlast (wie in der KI), je Messwert eine Minute
+    const grund = Number(settings?.baseload_w ?? 350);
+    const heizKwh = (en.data || []).reduce((s, r) => s + Math.max(0, (r.consumption_w ?? 0) - (r.car_w ?? 0) - grund) / 60000, 0);
+    setError(null);
+    setD({ status: st.data, readings: rd.data || [], events: ev.data || [], commands: cmd.data || [], heizKwh: en.error ? null : heizKwh });
+  }, [settings?.baseload_w]);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 30000);
+    return () => clearInterval(t);
+  }, [load]);
+  return { d, error, reload: load };
+}
+
+/** Zeitabschnitte, in denen eine Bedingung gilt (für rote/gelbe Flächen im Verlauf) */
+function abschnitte(rows, cond) {
+  const out = [];
+  let start = null;
+  rows.forEach((r, i) => {
+    const on = cond(r);
+    if (on && start == null) start = r.t;
+    if ((!on || i === rows.length - 1) && start != null) { out.push([start, on ? r.t : rows[i - 1]?.t ?? r.t]); start = null; }
+  });
+  return out;
+}
+
+export default function Waermepumpe({ settings }) {
+  const { d, error, reload } = useWpDaten(settings);
+  if (error) return <div className="alert">Wärmepumpen-Daten nicht ladbar: {error}</div>;
+  if (!d) return <div className="muted">Lade Wärmepumpe …</div>;
+  const st = d.status || {};
+  if (!st.letzte_abfrage && !st.versuch_at) {
+    return (
+      <section className="card">
+        <div className="section-title">Wärmepumpe</div>
+        <p className="muted">Noch keine Werte. Der Collector ab Version 0.19 liest die Wärmepumpe (192.168.188.141) jede Minute –
+          nach dem Update auf dem Mini-PC erscheinen die Werte hier.</p>
+      </section>
+    );
+  }
+  return <Dashboard d={d} reload={reload} />;
+}
+
+function Dashboard({ d, reload }) {
+  const st = d.status;
+  const by = useMemo(() => Object.fromEntries((st.werte || []).map((w) => [w.key, w])), [st.werte]);
+  const w = (k) => by[k]?.wert ?? null;
+  const stoerung = by.stoermeldung?.roh === 0 || (by.fehler && by.fehler.roh !== 65535);
+  const statusWp = w('status_wp');
+  const ton = statusTon(statusWp, stoerung);
+  const veraltet = !st.letzte_abfrage || Date.now() - new Date(st.letzte_abfrage) > 5 * 60000;
+  const verbunden = st.verbunden && !veraltet;
+  const spreizung = w('vorlauf') != null && w('ruecklauf') != null ? w('vorlauf') - w('ruecklauf') : null;
+  const pvW = w('sollwert_pv');
+
+  return (
+    <div className="stack">
+      <div className="wp-kopf">
+        <div>
+          <div className="section-title" style={{ marginBottom: 2 }}>Wärmepumpe</div>
+          <div className="muted small">Weishaupt Biblock WBB 12 · Heizkreis 1 Fußbodenheizung · Abfrage jede Minute durch den Collector</div>
+        </div>
+        <div className="wp-verbindung">
+          <span className={`dot ${verbunden ? 'ok' : 'bad'}`} aria-hidden="true" />
+          <span>{verbunden ? 'Modbus verbunden' : 'Keine Verbindung'} · {ago(st.letzte_abfrage)}</span>
+          <button type="button" className="btn small" onClick={reload}>Neu laden</button>
+        </div>
+      </div>
+      {!verbunden && (
+        <div className="alert">
+          Die Wärmepumpe liefert seit {ago(st.letzte_abfrage).replace('vor ', '')} keine Werte{st.fehler_text ? ` (${st.fehler_text})` : ''}.
+          Die Anzeige zeigt den letzten bekannten Stand.
+        </div>
+      )}
+
+      <section className="wp-kacheln" aria-label="Zustand">
+        <div className={`card tile tone-${ton}`}>
+          <div className="eyebrow">Betrieb</div>
+          <div className="tile-value">{statusText(statusWp)}</div>
+          <div className="muted small">Status {statusWp ?? '–'} · System: {statusText(w('status_system'))}</div>
+        </div>
+        <div className={`card tile ${stoerung ? 'tone-rose' : ''}`}>
+          <div className="eyebrow">Störung</div>
+          <div className={`tile-value ${stoerung ? 'bad-text' : 'good-text'}`}>{stoerung ? 'Störung' : 'störungsfrei'}</div>
+          <div className="muted small">Fehler {by.fehler?.text ?? '–'} · Warnung {by.warnung?.text ?? '–'}</div>
+        </div>
+        <div className="card tile">
+          <div className="eyebrow">Leistungsanforderung</div>
+          <div className="tile-value">{w('leistung') ?? '–'} %</div>
+          <div className="wp-balken"><div style={{ width: `${Math.min(100, w('leistung') || 0)}%` }} /></div>
+        </div>
+        <div className="card tile">
+          <div className="eyebrow">Außen</div>
+          <div className="tile-value">{fmtT(w('aussen'))}</div>
+          <div className="muted small">Fühler an der Wärmepumpe</div>
+        </div>
+        <div className={`card tile ${pvW > 0 ? 'tone-sun' : ''}`}>
+          <div className="eyebrow">PV-Vorgabe</div>
+          <div className="tile-value">{pvW > 0 ? `${zahl(pvW / 1000)} kW` : 'aus'}</div>
+          <div className="muted small">SollwertPV (40002){st.pv_bis ? ` · bis ${fmtDateTime(st.pv_bis).split(', ')[1] || ''}` : ''}</div>
+        </div>
+      </section>
+
+      <div className="wp-spalten">
+        <div className="wp-links">
+          <section className="card">
+            <div className="section-title">Kreislauf jetzt</div>
+            <div className="wp-kreis">
+              <div className="wp-box">
+                <div className="muted small">Wärmepumpe</div>
+                <strong>Kompressor {w('leistung') ?? '–'} %</strong>
+                <div className="muted small">E-Heizstab {by.e1?.text ?? '–'} · 2. Wärmeerzeuger {by.wez2?.text ?? '–'}</div>
+              </div>
+              <div className="wp-leitung">
+                <div><span className="wp-vl">→ Vorlauf {fmtT(w('vorlauf'))}</span> <span className="muted small">Soll {fmtT(w('hk1_vorlaufsoll'))}</span></div>
+                <div><span className="wp-rl">← Rücklauf {fmtT(w('ruecklauf'))}</span> <span className="muted small">Spreizung {spreizung == null ? '–' : `${zahl(spreizung)} K`}</span></div>
+              </div>
+              <div className="wp-box">
+                <div className="muted small">Heizkreis 1 · Fußboden</div>
+                <strong>Raumsoll {fmtT(w('hk1_raumsoll'))}</strong>
+                <div className="muted small">Die Räume regelt Loxone über die Ventile</div>
+              </div>
+              <div className="wp-box">
+                <div className="muted small">Warmwasser</div>
+                <strong>{fmtT(w('ww_ist'))} <span className="muted">/ Soll {fmtT(w('ww_soll'))}</span></strong>
+                <div className="wp-balken cool"><div style={{ width: `${w('ww_soll') ? Math.min(100, (w('ww_ist') / w('ww_soll')) * 100) : 0}%` }} /></div>
+              </div>
+            </div>
+          </section>
+
+          <Verlauf readings={d.readings} />
+          <Energie by={by} heizKwh={d.heizKwh} />
+          <Ereignisse events={d.events} />
+        </div>
+
+        <aside className="wp-rechts">
+          <Einstellen einst={st.einst || {}} verbunden={verbunden} commands={d.commands} reload={reload} />
+          <PvTest pvW={pvW} pvBis={st.pv_bis} verbunden={verbunden} reload={reload} />
+        </aside>
+      </div>
+
+      <Klappkarte id="wp-register" titel="Alle Werte (Modbus-Register)" sub="Weishaupt-Datenpunktliste 83807301" standardAuf={false}
+        sum={`${(st.werte || []).length} Register`}>
+        <div className="wp-tabelle">
+          <table className="ptable">
+            <thead><tr><th>Register</th><th>Bezeichnung</th><th>Bereich</th><th className="num">Roh</th><th>Wert</th></tr></thead>
+            <tbody>
+              {(st.werte || []).map((x) => (
+                <tr key={x.reg}><td className="mono">{x.reg}</td><td>{x.name}</td><td className="muted">{x.bereich}</td><td className="num mono">{x.roh}</td><td>{x.text}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Klappkarte>
+    </div>
+  );
+}
+
+function Verlauf({ readings }) {
+  const rows = useMemo(() => readings.map((r) => ({
+    t: new Date(r.ts).getTime(), vl: num(r.vorlauf_c), rl: num(r.ruecklauf_c), ww: num(r.ww_ist_c),
+    pct: r.leistung_pct, status: r.status_wp, stoerung: r.stoerung, pv: r.sollwert_pv_w,
+  })), [readings]);
+  const rot = useMemo(() => abschnitte(rows, (r) => r.stoerung || SPERRE.has(r.status)), [rows]);
+  const gelb = useMemo(() => abschnitte(rows, (r) => r.pv > 0), [rows]);
+  const tick = (t) => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+  return (
+    <section className="card chart">
+      <div className="chart-title">Verlauf 24 h: Vorlauf, Rücklauf, Warmwasser, Leistung</div>
+      {rows.length < 2 ? <div className="muted">Noch zu wenige Messwerte – der Verlauf füllt sich jede Minute.</div> : (
+        <>
+          <ResponsiveContainer width="100%" height={260}>
+            <ComposedChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
+              <CartesianGrid stroke="var(--grid)" vertical={false} />
+              {gelb.map(([a, b]) => <ReferenceArea key={`g${a}`} yAxisId="t" x1={a} x2={b} fill="var(--sun-bg)" fillOpacity={0.9} ifOverflow="extendDomain" />)}
+              {rot.map(([a, b]) => <ReferenceArea key={`r${a}`} yAxisId="t" x1={a} x2={b} fill="var(--rose-bg)" fillOpacity={0.9} ifOverflow="extendDomain" />)}
+              <XAxis dataKey="t" type="number" domain={['dataMin', 'dataMax']} tickFormatter={tick} stroke="var(--muted)" fontSize={12} />
+              <YAxis yAxisId="t" tickFormatter={(v) => `${Math.round(v)}°`} stroke="var(--muted)" fontSize={12} domain={['dataMin - 2', 'dataMax + 2']} />
+              <YAxis yAxisId="p" orientation="right" domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="var(--muted)" fontSize={12} />
+              <Tooltip labelFormatter={(t) => fmtDateTime(t)}
+                formatter={(v, n) => (n === 'Leistung' ? `${v} %` : `${zahl(v)} °C`)} />
+              <Legend wrapperStyle={{ fontSize: 12 }} />
+              <Area yAxisId="p" dataKey="pct" name="Leistung" type="stepAfter" fill="var(--muted)" fillOpacity={0.12} stroke="var(--muted)" strokeOpacity={0.4} strokeWidth={1} isAnimationActive={false} />
+              <Line yAxisId="t" dataKey="vl" name="Vorlauf" stroke="#c2410c" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+              <Line yAxisId="t" dataKey="rl" name="Rücklauf" stroke="#1d6f8c" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+              <Line yAxisId="t" dataKey="ww" name="Warmwasser" stroke="#64748b" strokeWidth={1.5} strokeDasharray="4 3" dot={false} isAnimationActive={false} connectNulls />
+            </ComposedChart>
+          </ResponsiveContainer>
+          <div className="muted small">Rote Flächen: Störung oder Sperre · gelbe Flächen: PV-Vorgabe aktiv</div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Energie({ by, heizKwh }) {
+  const heute = by.e_heute?.wert;
+  const az = heute != null && heizKwh > 0.5 ? heute / heizKwh : null;
+  const kacheln = [
+    ['Heute gesamt', by.e_heute?.text],
+    ['davon Heizen', by.h_heute?.text],
+    ['davon Warmwasser', by.ww_heute?.text],
+    ['Gestern', by.e_gestern?.text],
+    ['Monat', by.e_monat?.text],
+    ['Heizstrom heute (FENECON, geschätzt)', heizKwh == null ? '–' : `${zahl(heizKwh)} kWh`],
+    ['Verhältnis heute', az == null ? '–' : zahl(az, 1)],
+  ];
+  return (
+    <section className="card">
+      <div className="section-title">Energie laut Wärmepumpe</div>
+      <div className="wp-energie">
+        {kacheln.map(([l, v]) => <div key={l}><div className="muted small">{l}</div><div className="tile-value">{v ?? '–'}</div></div>)}
+      </div>
+      <p className="muted small" style={{ marginBottom: 0 }}>
+        Ob die Wärmepumpe hier erzeugte Wärme oder verbrauchten Strom meldet, sagt die Weishaupt-Doku nicht. Liegt das Verhältnis
+        um 3–4, ist es Wärme (dann ist es die Arbeitszahl); um 1 wäre es Strom. Heizstrom = Hausverbrauch − Auto − Grundlast.
+      </p>
+    </section>
+  );
+}
+
+function Ereignisse({ events }) {
+  return (
+    <Klappkarte id="wp-ereignisse" titel="Ereignisse" sum={`${events.length} Einträge`}>
+      {events.length === 0 ? <div className="muted">Noch keine Ereignisse.</div> : (
+        <div className="wp-tabelle">
+          <table className="ptable">
+            <thead><tr><th>Zeit</th><th>Ereignis</th><th>Details</th></tr></thead>
+            <tbody>
+              {events.map((e) => (
+                <tr key={e.id}>
+                  <td className="mono">{fmtDateTime(e.ts)}</td>
+                  <td><span className={`pill ${EV_TON[e.art] || 'neutral'}`}>{EV_LABEL[e.art] || e.art}</span></td>
+                  <td>{e.text}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Klappkarte>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Einstellen – schreibt über muc_wp_befehl(); der Collector setzt es per Modbus um
+// ---------------------------------------------------------------------------
+const zuText = (roh) => (roh == null || roh === 1 || roh === -32768 ? '' : (roh / 10).toLocaleString('de-DE', { maximumFractionDigits: 1 }));
+const ausText = (s) => {
+  const v = Number(String(s).replace(',', '.').trim());
+  return Number.isFinite(v) ? Math.round(v * 10) : null;
+};
+
+function Einstellen({ einst, verbunden, commands, reload }) {
+  const aktuell = useMemo(() => ({
+    40001: einst.system_betriebsart?.roh ?? null,
+    41103: einst.hk1_betriebsart?.roh ?? null,
+    ...Object.fromEntries(TEMPS.map((t) => [t.reg, zuText(einst[t.key]?.roh)])),
+  }), [einst]);
+  const [entwurf, setEntwurf] = useState(aktuell);
+  const [busy, setBusy] = useState(false);
+  const [meldung, setMeldung] = useState(null);
+  // Entwurf nur zurücksetzen, wenn sich ein Wert in der Wärmepumpe wirklich geändert hat (nicht bei jedem Neuladen)
+  const aktKey = JSON.stringify(aktuell);
+  useEffect(() => { setEntwurf(aktuell); }, [aktKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const aenderungen = [];
+  for (const reg of [40001, 41103]) if (entwurf[reg] != null && entwurf[reg] !== aktuell[reg]) aenderungen.push({ reg, wert: entwurf[reg] });
+  const fehler = [];
+  for (const t of TEMPS) {
+    if (entwurf[t.reg] === aktuell[t.reg] || entwurf[t.reg] === '') continue;
+    const v = ausText(entwurf[t.reg]);
+    if (v == null || v < t.min * 10 || v > t.max * 10) fehler.push(`${t.label}: ${t.min}–${t.max} °C`);
+    else aenderungen.push({ reg: t.reg, wert: v });
+  }
+
+  const senden = async (liste) => {
+    setBusy(true);
+    setMeldung(null);
+    for (const a of liste) {
+      const { error } = await supabase.rpc('muc_wp_befehl', { p_register: a.reg, p_wert: a.wert });
+      if (error) { setMeldung({ tone: 'alert', text: error.message }); setBusy(false); reload(); return; }
+    }
+    setMeldung({ tone: 'notice', text: `${liste.length} Änderung(en) an den Collector übergeben – sie werden innerhalb einer Minute geschrieben und zurückgelesen.` });
+    setBusy(false);
+    reload();
+  };
+
+  const seg = (reg, opts) => (
+    <div className="wp-seg" role="group">
+      {opts.map(([v, l]) => (
+        <button key={v} type="button" className={entwurf[reg] === v ? 'seg-btn active' : 'seg-btn'} aria-pressed={entwurf[reg] === v}
+          onClick={() => setEntwurf((e) => ({ ...e, [reg]: v }))}>{l}{aktuell[reg] === v ? ' ·' : ''}</button>
+      ))}
+    </div>
+  );
+
+  return (
+    <section className="card wp-einstellen">
+      <div>
+        <div className="section-title" style={{ marginBottom: 2 }}>Einstellen</div>
+        <div className="muted small">Erst „Änderungen senden“ schreibt in die Wärmepumpe. „·“ = aktueller Wert.</div>
+      </div>
+      <div><div className="wp-label">Systembetriebsart</div>{seg(40001, SYS)}</div>
+      <div><div className="wp-label">Heizkreis 1 · Betriebsart</div>{seg(41103, HK)}</div>
+      <div className="wp-felder">
+        {TEMPS.map((t) => (
+          <label key={t.reg} className="field">
+            <span className="small">{t.label}</span>
+            <span className="field-input">
+              <input inputMode="decimal" value={entwurf[t.reg] ?? ''} placeholder={aktuell[t.reg] === '' ? 'nicht gelesen' : ''}
+                onChange={(e) => setEntwurf((x) => ({ ...x, [t.reg]: e.target.value }))} />
+              <span className="unit">°C</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      <button type="button" className="btn wp-push" disabled={!verbunden || busy}
+        onClick={() => senden([{ reg: 42102, wert: 30 }])}>
+        Warmwasser jetzt laden · 30 min{einst.ww_push?.roh > 0 ? ` (läuft: ${einst.ww_push.text})` : ''}
+      </button>
+      {fehler.length > 0 && <div className="alert">Bereich: {fehler.join(' · ')}</div>}
+      <div className="wp-hinweis">
+        Jede Einstellung wird im Speicher der Wärmepumpe abgelegt (rund 100.000 Schreibvorgänge Lebensdauer). Die App schreibt nur echte
+        Änderungen, höchstens 40 am Tag, und protokolliert jeden Schreibvorgang.
+      </div>
+      <div className="wp-aktionen">
+        <button type="button" className="btn ghost" disabled={busy || !aenderungen.length} onClick={() => setEntwurf(aktuell)}>Verwerfen</button>
+        <button type="button" className="btn primary" disabled={!verbunden || busy || !aenderungen.length || fehler.length > 0}
+          onClick={() => senden(aenderungen)}>
+          {busy ? 'Sende …' : aenderungen.length ? `${aenderungen.length} Änderung(en) senden` : 'Keine Änderung'}
+        </button>
+      </div>
+      {!verbunden && <div className="muted small">Senden geht erst, wenn die Wärmepumpe wieder verbunden ist.</div>}
+      {meldung && <div className={meldung.tone}>{meldung.text}</div>}
+      {commands.length > 0 && (
+        <div className="wp-befehle">
+          <div className="wp-label">Letzte Befehle</div>
+          {commands.slice(0, 6).map((c) => {
+            const [l, t] = CMD_STATUS[c.status] || [c.status, 'neutral'];
+            return (
+              <div key={c.id} className="wp-befehl">
+                <span className={`pill ${t}`}>{l}</span>
+                <span>{c.bezeichnung}: <b>{befehlWert(c)}</b></span>
+                <span className="muted small">{fmtDateTime(c.created_at)}{c.status === 'fehler' && c.ergebnis ? ` · ${c.ergebnis}` : ''}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function befehlWert(c) {
+  if (c.register === 40001) return (SYS.find(([v]) => v === c.wert) || [null, c.wert])[1];
+  if (c.register === 41103) return (HK.find(([v]) => v === c.wert) || [null, c.wert])[1];
+  if (c.register === 40002) return c.wert > 0 ? `${zahl(c.wert / 1000)} kW für ${c.minuten} min` : 'aus';
+  if (c.register === 42102) return c.wert > 0 ? `${c.wert} min` : 'aus';
+  return `${zahl(c.wert / 10)} °C`;
+}
+
+function PvTest({ pvW, pvBis, verbunden, reload }) {
+  const [w, setW] = useState(pvW > 0 ? pvW : 1500);
+  const [min, setMin] = useState(60);
+  const [busy, setBusy] = useState(false);
+  const [meldung, setMeldung] = useState(null);
+  const senden = async (wert) => {
+    setBusy(true);
+    const { error } = await supabase.rpc('muc_wp_befehl', { p_register: 40002, p_wert: wert, p_minuten: min });
+    setMeldung(error ? { tone: 'alert', text: error.message } : { tone: 'notice', text: wert > 0 ? `Vorgabe ${zahl(wert / 1000)} kW für ${min} min übergeben.` : 'Vorgabe aus übergeben.' });
+    setBusy(false);
+    reload();
+  };
+  return (
+    <section className="card wp-einstellen">
+      <div>
+        <div className="section-title" style={{ marginBottom: 2 }}>PV-Leistungsvorgabe (Test)</div>
+        <div className="muted small">Später setzt das die Auto-Steuerung bei Überschuss. Hier zum Ausprobieren von Hand.</div>
+      </div>
+      <label className="field">
+        <span className="wp-zeile"><span>SollwertPV</span><b className="mono">{zahl(w / 1000)} kW</b></span>
+        <input type="range" min="500" max="5000" step="100" value={w} onChange={(e) => setW(Number(e.target.value))} aria-label="Leistungsvorgabe in Watt" />
+      </label>
+      <label className="field">
+        <span className="small">Gilt für</span>
+        <select value={min} onChange={(e) => setMin(Number(e.target.value))}>
+          {[15, 30, 60, 120, 240].map((m) => <option key={m} value={m}>{m < 60 ? `${m} min` : `${m / 60} h`}</option>)}
+        </select>
+      </label>
+      <div className="muted small">
+        Geht nicht in den Speicher der Wärmepumpe, darf oft geschrieben werden; der Collector hält die Vorgabe und setzt sie danach auf 0.
+        Überlagert SG-Ready und hebt auch eine EVU-Sperre auf. Ist es kälter als die Einschaltschwelle, ignoriert die Wärmepumpe die Vorgabe.
+      </div>
+      <div className="wp-aktionen">
+        <button type="button" className="btn" disabled={!verbunden || busy || !(pvW > 0)} onClick={() => senden(0)}>Vorgabe aus</button>
+        <button type="button" className="btn primary" disabled={!verbunden || busy} onClick={() => senden(w)}>Vorgabe senden</button>
+      </div>
+      {pvW > 0 && <div className="muted small">Aktiv: {zahl(pvW / 1000)} kW{pvBis ? ` bis ${fmtDateTime(pvBis)}` : ''}</div>}
+      {meldung && <div className={meldung.tone}>{meldung.text}</div>}
+    </section>
+  );
+}

@@ -600,3 +600,37 @@ select, input[type='number'], input[type='time'], input[type='email'], input[typ
 .valve-test { margin-top: 8px; padding: 6px 8px; border-radius: 8px; background: rgba(0,0,0,0.04); }
 .valve-test.ok { background: rgba(46, 125, 50, 0.10); color: #2e7d32; }
 .valve-test.alert { background: rgba(198, 40, 40, 0.10); color: #b3261e; }
+
+/* Tab Wärmepumpe (16.12.2026) */
+.wp-kopf { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.wp-verbindung { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+.wp-kacheln { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.wp-balken { height: 6px; border-radius: 3px; background: var(--neutral-bg); margin-top: 8px; overflow: hidden; }
+.wp-balken > div { height: 100%; background: var(--accent); border-radius: 3px; }
+.wp-balken.cool > div { background: var(--cool); }
+.wp-spalten { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.wp-links { flex: 999 1 540px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.wp-rechts { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.wp-kreis { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+.wp-box { flex: 1 1 150px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--bg); display: flex; flex-direction: column; gap: 4px; }
+.wp-leitung { flex: 1 1 200px; display: flex; flex-direction: column; justify-content: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.wp-vl { color: var(--accent); font-weight: 600; }
+.wp-rl { color: var(--cool); font-weight: 600; }
+.wp-energie { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 10px; }
+.wp-energie .tile-value { font-size: 18px; }
+.wp-tabelle { overflow-x: auto; }
+.wp-tabelle .ptable td, .wp-tabelle .ptable th { text-align: left; vertical-align: top; }
+.wp-tabelle .ptable .num { text-align: right; }
+.wp-einstellen { display: flex; flex-direction: column; gap: 14px; }
+.wp-label { font-size: 13px; font-weight: 500; margin-bottom: 6px; }
+.wp-seg { display: flex; flex-wrap: wrap; gap: 2px; background: var(--neutral-bg); border-radius: 12px; padding: 3px; }
+.wp-seg .seg-btn { flex: 1 1 auto; min-height: 40px; border-radius: 10px; }
+.wp-felder { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+.wp-push { min-height: 44px; background: var(--cool-bg); color: var(--cool); border-color: transparent; }
+.wp-hinweis { background: var(--sun-bg); color: var(--ink); border-radius: 10px; padding: 10px 12px; font-size: 12px; }
+.wp-aktionen { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.wp-aktionen .btn { min-height: 44px; }
+.wp-befehle { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
+.wp-befehl { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; font-size: 13px; }
+.wp-zeile { display: flex; justify-content: space-between; }
+.wp-einstellen input[type=range] { accent-color: var(--accent); width: 100%; }
