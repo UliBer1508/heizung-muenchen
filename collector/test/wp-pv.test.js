@@ -1,8 +1,8 @@
-// Tests PV-Automatik Wärmepumpe (Collector 0.20)
+// Tests PV-Automatik (0.20) und Zeitplan Heizkreis 1 (0.21)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wpPvPlan, WP_PV_DEFAULTS } from '../src/wp-pv.js';
-import { DEFAULT_SETTINGS } from '../src/logic.js';
+import { wpPvPlan, wpHkPlan, WP_PV_DEFAULTS } from '../src/wp-pv.js';
+import { DEFAULT_SETTINGS, PHASES } from '../src/logic.js';
 import { WaermepumpeSync } from '../src/waermepumpe.js';
 
 const S = { ...DEFAULT_SETTINGS, ...WP_PV_DEFAULTS };
@@ -71,6 +71,20 @@ test('Test-Vorgabe von Hand hat Vorrang', () => {
   const p = plan({ wp: { ...WP, manuell: true } });
   assert.equal(p.manuell, true);
   assert.equal(p.stop, false);
+});
+
+test('Zeitplan Heizkreis 1: Abend und Nacht Absenk, Morgen und Tag Normal; aus/nicht verbunden ändert nichts', () => {
+  assert.deepEqual(
+    [PHASES.NACHT, PHASES.MORGEN, PHASES.TAG, PHASES.ABEND].map((phase) => wpHkPlan({ phase, settings: S, aktuell: 1, wp: WP }).soll),
+    [3, 2, 2, 3],
+  );
+  const n = wpHkPlan({ phase: PHASES.ABEND, settings: S, aktuell: 1, wp: WP });
+  assert.equal(n.aendern, true);
+  assert.match(n.grund, /Komfort → Absenk/);
+  assert.equal(wpHkPlan({ phase: PHASES.TAG, settings: S, aktuell: 2, wp: WP }).aendern, false);
+  assert.equal(wpHkPlan({ phase: PHASES.NACHT, settings: { ...S, wp_hk_modus: 'aus' }, aktuell: 1, wp: WP }).aendern, false);
+  assert.equal(wpHkPlan({ phase: PHASES.NACHT, settings: S, aktuell: null, wp: WP }).aendern, false);
+  assert.equal(wpHkPlan({ phase: PHASES.TAG, settings: { ...S, wp_hk_tag: 1 }, aktuell: 2, wp: WP }).soll, 1);
 });
 
 test('WaermepumpeSync: Automatik-Vorgabe schreiben, halten, Hand-Vorgabe hat Vorrang, alte Vorgabe nach Neustart weg', async () => {

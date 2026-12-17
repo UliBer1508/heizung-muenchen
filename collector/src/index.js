@@ -10,7 +10,7 @@ import { Db } from './db.js';
 import { readOutdoorTemp, readEvccState, evccChargePowerFromState } from './extras.js';
 import { TeslaSync } from './tesla.js';
 import { WaermepumpeSync } from './waermepumpe.js';
-import { wpPvPlan, WP_PV_DEFAULTS } from './wp-pv.js';
+import { wpPvPlan, wpHkPlan, WP_PV_DEFAULTS } from './wp-pv.js';
 import { readFemsForecast } from './fems-rest.js';
 import { Planer } from './planer.js';
 import { planStandAus, planAnwenden, grenzeAus, pvFreiAus } from './plan.js';
@@ -19,7 +19,7 @@ import {
   shouldCaptureDayContext, allocateRooms, trackHeatRuns, dayModeOf, PV_FULL, localMinutes, haltezeitOf,
 } from './logic.js';
 
-const VERSION = '0.20.0';
+const VERSION = '0.21.0';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.STATE_DIR || path.join(here, '..', 'state');
 const cacheFile = path.join(stateDir, 'cache.json');
@@ -135,6 +135,7 @@ async function safeDb(label, fn) {
 // PV-Automatik der Wärmepumpe: Stand zwischen den Läufen
 let wpPvVorher = { soll: 0, seit: null, tiefSeit: null };
 let wpPvTabelleWarnung = false;
+let wpHkGemeldet = null;
 
 async function wpSteuerung({ now, energy, carW, settings, phase, loxoneOk, roomRows }) {
   const s = { ...WP_PV_DEFAULTS, ...Object.fromEntries(Object.entries(settings).filter(([, v]) => v != null)) };
@@ -155,11 +156,37 @@ async function wpSteuerung({ now, energy, carW, settings, phase, loxoneOk, roomR
   }
   if (!plan.manuell) wpPvVorher = { soll: plan.soll, seit: plan.seit, tiefSeit: plan.tiefSeit };
 
-  // 2) Protokoll je Lauf (Anzeige im Tab Wärmepumpe)
+  // 2) Zeitplan Heizkreis 1: Abend/Nacht → Nacht-Wert, Tag → Tag-Wert; höchstens 6 eigene Umschaltungen in 24 h
+  const hk = wpHkPlan({ phase, settings: s, aktuell: z.hk1, wp: z });
+  let hkBefehl = false;
+  if (hk.aendern && db.enabled) {
+    if (s.wp_hk_modus === 'scharf') {
+      const seit = new Date(now.getTime() - 24 * 3600e3).toISOString();
+      const [offen, eigene] = await Promise.all([
+        db.select('muc_wp_commands', 'register=eq.41103&status=eq.offen&select=id'),
+        db.select('muc_wp_commands', `register=eq.41103&bezeichnung=like.*Zeitplan*&created_at=gte.${seit}&select=id`),
+      ]);
+      if (!offen.length && eigene.length < 6) {
+        await db.insert('muc_wp_commands', [{ register: 41103, wert: hk.soll, bezeichnung: 'Heizkreis 1 Betriebsart (Zeitplan)' }]);
+        hkBefehl = true;
+        log(`WP: ${hk.grund}`);
+      } else if (eigene.length >= 6 && wpHkGemeldet !== 'limit') {
+        wpHkGemeldet = 'limit';
+        await wp.event('pv', 'Zeitplan: schon 6 Umschaltungen in 24 h – keine weitere (Speicher der Wärmepumpe schonen)');
+      }
+    } else if (s.wp_hk_modus === 'probe' && wpHkGemeldet !== `${hk.aktuell}>${hk.soll}`) {
+      wpHkGemeldet = `${hk.aktuell}>${hk.soll}`;
+      await wp.event('pv', `Probebetrieb: würde umschalten – ${hk.grund}`);
+    }
+  }
+  if (!hk.aendern) wpHkGemeldet = null;
+
+  // 3) Protokoll je Lauf (Anzeige im Tab Wärmepumpe)
   try {
     await db.insert('muc_wp_pv', [{
       ts: now.toISOString(), modus: s.wp_pv_modus, phase, ueberschuss_w: plan.ueberschuss, heiz_w: plan.heiz, budget_w: plan.budget,
       soll_w: plan.soll, offene_kreise: offeneKreise, geschrieben, grund: plan.grund,
+      hk_modus: s.wp_hk_modus, hk_aktuell: hk.aktuell, hk_soll: hk.soll, hk_befehl: hkBefehl, hk_grund: hk.grund,
     }]);
     wpPvTabelleWarnung = false;
   } catch (e) {
@@ -426,7 +453,7 @@ async function tick() {
   const teslaWarnung = await tesla.tick({ now, state: evccState });
   if (teslaWarnung) errors.push(teslaWarnung);
 
-  // 4c) Wärmepumpe: PV-Überschuss als Leistungsvorgabe (0.20, doc/WP-PV-STEUERUNG-2026-12-17.md)
+  // 4c) Wärmepumpe: PV-Überschuss als Leistungsvorgabe (0.20) und Zeitplan Heizkreis 1 (0.21, doc/WP-PV-STEUERUNG-2026-12-17.md)
   //     Stufen: aus · probe (nur rechnen und protokollieren) · scharf
   if (wp.enabled) {
     try {

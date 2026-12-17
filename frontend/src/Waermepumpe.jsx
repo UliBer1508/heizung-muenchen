@@ -218,6 +218,7 @@ function Dashboard({ d, reload, settings, reloadLive }) {
         </div>
 
         <aside className="wp-rechts">
+          <ZeitplanHk settings={settings} einst={st.einst || {}} log={d.pvLog} reload={() => { reloadLive?.(); reload(); }} />
           <PvAutomatik settings={settings} log={d.pvLog} reload={() => { reloadLive?.(); reload(); }} />
           <Einstellen einst={st.einst || {}} verbunden={verbunden} commands={d.commands} reload={reload} />
           <PvTest pvW={pvW} pvBis={st.pv_bis} verbunden={verbunden} reload={reload} />
@@ -388,11 +389,9 @@ function Einstellen({ einst, verbunden, commands, reload }) {
       </div>
       <div><div className="wp-label">Systembetriebsart</div>{seg(40001, SYS)}</div>
       <div><div className="wp-label">Heizkreis 1 · Betriebsart</div>{seg(41103, HK)}</div>
-      <div className={aktuell[41103] === 0 ? 'wp-hinweis neutral' : 'wp-hinweis'}>
-        <b>Nacht-Absenkung</b> macht die Wärmepumpe selbst: Heizkreis 1 auf <b>Automatik</b>, dann gelten Komfort/Normal/Absenk nach dem
-        Zeitprogramm der Wärmepumpe. Das Zeitprogramm (Uhrzeiten) stellst du einmal am Bedienteil ein – es ist nicht über Modbus erreichbar.
-        {aktuell[41103] != null && aktuell[41103] !== 0 && <> Heute steht Heizkreis 1 auf <b>{(HK.find(([v]) => v === aktuell[41103]) || [null, aktuell[41103]])[1]}</b> –
-          damit senkt die Wärmepumpe nachts nie ab.</>}
+      <div className="wp-hinweis neutral">
+        Die Umschaltung Tag/Nacht übernimmt der <b>Zeitplan Heizkreis 1</b> (oben). Hier stellst du die Temperaturen ein, die die
+        Wärmepumpe in Komfort, Normal und Absenk anstrebt. Das Zeitprogramm am Bedienteil ist nicht über Modbus erreichbar.
       </div>
       <div className="wp-felder">
         {TEMPS.map((t) => (
@@ -565,9 +564,9 @@ function PvAutomatik({ settings, log, reload }) {
       )}
       <div><div className="wp-label">Leistungsvorgabe bei Überschuss</div>{seg('wp_pv_modus', STUFEN)}</div>
       <div className="muted small">Scharf erst, wenn Loxone wieder läuft und die Probe ein paar Sonnentage plausibel war.</div>
-      <details className="wp-details">
-        <summary>Grenzen der Leistungsvorgabe</summary>
-        <div className="wp-felder" style={{ marginTop: 10 }}>
+      <div>
+        <div className="wp-label">Grenzen der Leistungsvorgabe</div>
+        <div className="wp-felder">
           {PV_FELDER.map((f) => (
             <label key={f.key} className="field">
               <span className="small">{f.label}</span>
@@ -579,7 +578,7 @@ function PvAutomatik({ settings, log, reload }) {
             </label>
           ))}
         </div>
-      </details>
+      </div>
       <div className="wp-aktionen">
         <button type="button" className="btn ghost" disabled={busy || !geaendert.length} onClick={() => setE(aus)}>Verwerfen</button>
         <button type="button" className="btn primary" disabled={busy || !geaendert.length} onClick={speichern}>{busy ? 'Speichere …' : 'Speichern'}</button>
@@ -605,6 +604,95 @@ function PvAutomatik({ settings, log, reload }) {
           </div>
         </details>
       )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Zeitplan Heizkreis 1 (Collector 0.21): Abend ab … Morgen ab → Nacht-Betriebsart (Absenk), sonst Tag-Betriebsart (Normal).
+// Die Zeiten sind dieselben wie in der Raumsteuerung (muc_settings.evening_start / morning_end).
+// ---------------------------------------------------------------------------
+const HK_TEMP = { 1: 'hk1_komfort', 2: 'hk1_normal', 3: 'hk1_absenk' };
+const ZP_STANDARD = { wp_hk_modus: 'probe', wp_hk_tag: 2, wp_hk_nacht: 3, evening_start: '17:00', morning_end: '09:00' };
+
+function ZeitplanHk({ settings, einst, log, reload }) {
+  const aus = useMemo(() => Object.fromEntries(Object.keys(ZP_STANDARD).map((k) => [k, settings?.[k] ?? ZP_STANDARD[k]])), [settings]);
+  const [e, setE] = useState(aus);
+  const [busy, setBusy] = useState(false);
+  const [meldung, setMeldung] = useState(null);
+  const ausKey = JSON.stringify(aus);
+  useEffect(() => { setE(aus); }, [ausKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const geaendert = Object.keys(aus).filter((k) => String(e[k]) !== String(aus[k]));
+  const letzte = log?.find((r) => r.hk_grund);
+  if (settings?.wp_hk_modus === undefined) return null;
+
+  const tempVon = (mode) => {
+    const k = HK_TEMP[mode];
+    if (!k) return mode === 0 ? 'nach Zeitprogramm der Wärmepumpe' : mode === 4 ? 'aus (nur Frostschutz)' : '–';
+    const r = einst[k]?.roh;
+    return r == null ? 'nicht gelesen' : `${zahl(r / 10)} °C`;
+  };
+  const speichern = async () => {
+    if (e.wp_hk_modus === 'scharf' && aus.wp_hk_modus !== 'scharf'
+      && !window.confirm('Zeitplan scharf schalten? Die App stellt Heizkreis 1 dann zu den Zeiten um (2 Schreibvorgänge am Tag).')) return;
+    if ((e.evening_start !== aus.evening_start || e.morning_end !== aus.morning_end)
+      && !window.confirm('Die Zeiten gelten auch für die Raumsteuerung (Abend ab / Morgen ab). Ändern?')) return;
+    setBusy(true);
+    const patch = Object.fromEntries(geaendert.map((k) => [k, ['wp_hk_tag', 'wp_hk_nacht'].includes(k) ? Number(e[k]) : e[k]]));
+    const { error } = await supabase.from('muc_settings').update(patch).eq('id', 1);
+    setMeldung(error ? { tone: 'alert', text: error.message } : { tone: 'notice', text: 'Gespeichert – gilt ab dem nächsten Collector-Lauf (≤ 1 min).' });
+    setBusy(false);
+    reload();
+  };
+  const seg = (key, opts) => (
+    <div className="wp-seg" role="group">
+      {opts.map(([v, l]) => (
+        <button key={v} type="button" className={String(e[key]) === String(v) ? 'seg-btn active' : 'seg-btn'} aria-pressed={String(e[key]) === String(v)}
+          onClick={() => setE((x) => ({ ...x, [key]: v }))}>{l}</button>
+      ))}
+    </div>
+  );
+  const sel = (key) => (
+    <select value={e[key]} onChange={(x) => setE((y) => ({ ...y, [key]: Number(x.target.value) }))}>
+      {HK.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+    </select>
+  );
+  return (
+    <section className="card wp-einstellen">
+      <div>
+        <div className="section-title" style={{ marginBottom: 2 }}>Zeitplan Heizkreis 1</div>
+        <div className="muted small">Die App stellt die Wärmepumpe zu den Zeiten der Raumsteuerung um: abends und nachts absenken, tagsüber normal.</div>
+      </div>
+      {letzte && (
+        <div className={`wp-pv-jetzt ${letzte.hk_befehl ? 'an' : ''}`}>
+          <div className="small">{letzte.hk_grund}</div>
+          <div className="muted small">{letzte.hk_modus === 'probe' ? 'Probe – schreibt nichts' : letzte.hk_modus === 'scharf' ? 'scharf' : 'aus'} · {fmtDateTime(letzte.ts)}</div>
+        </div>
+      )}
+      <div><div className="wp-label">Umschalten</div>{seg('wp_hk_modus', STUFEN)}</div>
+      <div className="wp-zeitplan">
+        <div className="wp-zp-zeile">
+          <label className="field"><span className="small">Absenken ab</span>
+            <input type="time" value={e.evening_start} onChange={(x) => setE((y) => ({ ...y, evening_start: x.target.value }))} /></label>
+          <label className="field"><span className="small">Betriebsart</span>{sel('wp_hk_nacht')}</label>
+          <div className="wp-zp-temp small">Ziel der Wärmepumpe: <b>{tempVon(Number(e.wp_hk_nacht))}</b></div>
+        </div>
+        <div className="wp-zp-zeile">
+          <label className="field"><span className="small">Normal ab</span>
+            <input type="time" value={e.morning_end} onChange={(x) => setE((y) => ({ ...y, morning_end: x.target.value }))} /></label>
+          <label className="field"><span className="small">Betriebsart</span>{sel('wp_hk_tag')}</label>
+          <div className="wp-zp-temp small">Ziel der Wärmepumpe: <b>{tempVon(Number(e.wp_hk_tag))}</b></div>
+        </div>
+      </div>
+      <div className="muted small">
+        Zeiten = „Abend ab“ und „Morgen ab“ der Raumsteuerung. Die Ziel-Temperaturen stehen in der Wärmepumpe und werden unter
+        „Einstellen“ geändert. Höchstens 6 Umschaltungen in 24 h.
+      </div>
+      <div className="wp-aktionen">
+        <button type="button" className="btn ghost" disabled={busy || !geaendert.length} onClick={() => setE(aus)}>Verwerfen</button>
+        <button type="button" className="btn primary" disabled={busy || !geaendert.length} onClick={speichern}>{busy ? 'Speichere …' : 'Speichern'}</button>
+      </div>
+      {meldung && <div className={meldung.tone}>{meldung.text}</div>}
     </section>
   );
 }
