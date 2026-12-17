@@ -18,7 +18,7 @@ import {
   shouldCaptureDayContext, allocateRooms, trackHeatRuns, dayModeOf, PV_FULL, localMinutes, haltezeitOf,
 } from './logic.js';
 
-const VERSION = '0.19.0';
+const VERSION = '0.19.1';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.STATE_DIR || path.join(here, '..', 'state');
 const cacheFile = path.join(stateDir, 'cache.json');
@@ -196,9 +196,19 @@ async function tick() {
   let loxoneOk = true;
   const roomRows = [];
   const items = [];
+  // 0.19.1: antwortet der Miniserver beim ersten Raum gar nicht (nur Timeouts), die übrigen Räume in diesem Lauf
+  // nicht mehr abfragen und nichts schreiben – sonst dauert ein Lauf bei 17 Räumen × 3 Werten × 5 s mehrere Minuten.
+  let loxoneWeg = false;
   for (const room of cache.rooms) {
-    const state = await readRoom(lox, room);
-    if (state.errors.length) {
+    const state = loxoneWeg
+      ? { roomId: room.id, temp: null, setpoint: null, valve: null, errors: [] }
+      : await readRoom(lox, room);
+    if (!loxoneWeg && state.errors.length && state.temp == null && state.setpoint == null && state.valve == null
+      && state.errors.every((m) => /timeout|aborted|ECONN|EHOST|fetch failed/i.test(m))) {
+      loxoneWeg = true;
+      loxoneOk = false;
+      errors.push(`Loxone (${cfg.loxone.host}) antwortet nicht – Räume in diesem Lauf übersprungen (${state.errors[0]})`);
+    } else if (state.errors.length) {
       loxoneOk = false;
       errors.push(...state.errors.map((m) => `${room.name}: ${m}`));
     }
@@ -288,7 +298,7 @@ async function tick() {
     const lw = lastWritten.get(room.id);
     let written = false;
 
-    if (settings.automation_enabled && needsWrite({
+    if (!loxoneWeg && settings.automation_enabled && needsWrite({
       target: t.target, loxoneSetpoint: state.setpoint, lastWrittenAt: lw?.at, now,
     })) {
       const reason = t.reason || house.reason;
@@ -377,13 +387,6 @@ async function tick() {
   // 4b) Tesla-Daten aus evcc (Ladungen + letzter Stand) – Warnung, wenn evcc das Auto nicht erreicht
   const teslaWarnung = await tesla.tick({ now, state: evccState });
   if (teslaWarnung) errors.push(teslaWarnung);
-
-  // 4c) Wärmepumpe: Befehle aus der App schreiben, alle Register lesen, Ereignisse (Fehler hier stören die Steuerung nicht)
-  try {
-    await wp.tick({ now });
-  } catch (e) {
-    log('Wärmepumpe:', e.message);
-  }
 
   // 5) Speichern
   if (latest) {
@@ -503,9 +506,32 @@ async function main() {
       log('Unerwarteter Fehler:', e.stack || e.message);
     }
   };
-  await run();
-  if (once) return;
-  setInterval(run, cfg.intervalMs);
+  // Wärmepumpe im eigenen Takt (0.19.1): unabhängig von Loxone und FENECON – hängt Loxone (Timeouts je Raum),
+  // dauert ein Heizungs-Lauf Minuten, die Wärmepumpe wird trotzdem jede Minute gelesen und Befehle laufen sofort.
+  let wpLaeuft = false;
+  const runWp = async () => {
+    if (wpLaeuft || !wp.enabled) return;
+    wpLaeuft = true;
+    try {
+      await wp.tick({ now: new Date() });
+    } catch (e) {
+      log('Wärmepumpe:', e.message);
+    } finally {
+      wpLaeuft = false;
+    }
+  };
+  // Heizungs-Lauf nie doppelt starten, wenn der vorige noch läuft (z. B. Loxone-Timeouts)
+  let laeuft = false;
+  const runOnce = async () => {
+    if (laeuft) { log('Voriger Lauf noch nicht fertig – dieser Takt wird übersprungen'); return; }
+    laeuft = true;
+    try { await run(); } finally { laeuft = false; }
+  };
+  runWp();
+  await runOnce();
+  if (once) { await runWp(); return; }
+  setInterval(runOnce, cfg.intervalMs);
+  setInterval(runWp, cfg.intervalMs);
 }
 
 main();

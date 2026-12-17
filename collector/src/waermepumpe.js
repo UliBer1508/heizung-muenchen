@@ -17,7 +17,7 @@ export const INPUT = [
   { reg: 30002, key: 'aussen2', name: 'Außentemperatur 2', bereich: 'System', typ: 'sensor' },
   { reg: 30003, key: 'fehler', name: 'Fehler', bereich: 'System', typ: 'fehler' },
   { reg: 30004, key: 'warnung', name: 'Warnung', bereich: 'System', typ: 'fehler' },
-  { reg: 30005, key: 'fehlerfrei', name: 'Fehlerfrei', bereich: 'System', typ: 'fehler' },
+  { reg: 30005, key: 'fehlerfrei', name: 'Fehlerfrei', bereich: 'System', typ: 'roh' },
   { reg: 30006, key: 'status_system', name: 'Betriebsstatus System', bereich: 'System', typ: 'status' },
   { reg: 31101, key: 'hk1_raumsoll', name: 'Raumsolltemperatur', bereich: 'Heizkreis 1', typ: 'soll' },
   { reg: 31102, key: 'hk1_raum', name: 'Raumtemperatur', bereich: 'Heizkreis 1', typ: 'sensor' },
