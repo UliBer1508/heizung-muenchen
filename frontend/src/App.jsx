@@ -157,7 +157,7 @@ function Shell({ session }) {
         )}
         {live.data && tab === 'auto' && <AutoSteuerung data={live.data} reload={live.reload} kiOffen={ki.suggestions} onNavigate={gehZu} />}
         {live.data && tab === 'overview' && <Overview data={live.data} reload={live.reload} />}
-        {live.data && tab === 'wp' && <Waermepumpe settings={live.data.settings} />}
+        {live.data && tab === 'wp' && <Waermepumpe settings={live.data.settings} reloadLive={live.reload} />}
         {live.data && tab === 'analyse' && <Analyse settings={live.data.settings} rooms={live.data.rooms} />}
         {live.data && tab === 'ki' && <Ki rooms={live.data.rooms} onChanged={() => { ki.reload(); live.reload(); }} />}
         {live.data && tab === 'log' && <Log data={live.data} />}

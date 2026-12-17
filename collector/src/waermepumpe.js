@@ -246,9 +246,41 @@ export class WaermepumpeSync {
     };
     this.last = null;            // letzte Zeile muc_wp_readings
     this.verbunden = null;
-    this.pv = null;              // { w, bis } – Test-Vorgabe SollwertPV
+    this.pv = null;              // { w, bis } – Test-Vorgabe SollwertPV von Hand (hat Vorrang)
+    this.autoPv = 0;             // Vorgabe der PV-Automatik (wp-pv.js, ab 0.20), 0 = keine
+    this.lastBy = null;          // letzte dekodierte Register nach Schlüssel
+    this.startGeprueft = false;  // nach dem Start einmal prüfen, ob eine alte Vorgabe hängen geblieben ist
     this.pvGeladen = false;
     this.tableWarned = false;
+  }
+
+  /** Letzter Stand für die PV-Automatik */
+  get zustand() {
+    const r = this.last;
+    return {
+      verbunden: this.verbunden === true,
+      stoerung: Boolean(r?.stoerung) || r?.fehler != null,
+      status: r?.status_wp ?? null,
+      vorlauf: r?.vorlauf_c ?? null,
+      manuell: Boolean(this.pv),
+      hk1: this.lastBy?.hk1_betriebsart?.roh ?? null,
+      sollwertPv: r?.sollwert_pv_w ?? null,
+    };
+  }
+
+  /**
+   * Vorgabe der PV-Automatik setzen (0 = aus). Schreibt sofort; danach hält pvHalten sie jede Minute.
+   * Eine Test-Vorgabe von Hand hat Vorrang – dann passiert nichts.
+   */
+  async setAutoPv(w, grund = '') {
+    if (this.pv || w === this.autoPv) return false;
+    await this.io.write(40002, w);
+    const alt = this.autoPv;
+    this.autoPv = w;
+    if ((alt === 0) !== (w === 0)) {
+      await this.event('pv', w > 0 ? `PV-Automatik: Vorgabe ${w} W (${grund})` : `PV-Automatik: Vorgabe aus (${grund})`, { register: 40002, wert: w });
+    }
+    return true;
   }
 
   get enabled() {
@@ -311,6 +343,20 @@ export class WaermepumpeSync {
     const row = readingRow(res.by, now);
     for (const ev of ereignisse(this.last, row)) await this.event(ev.art, ev.text);
     this.last = row;
+    this.lastBy = res.by;
+
+    // Nach einem Neustart: Steht noch eine Vorgabe in der Wärmepumpe, die niemand mehr hält, auf 0 setzen
+    // (die Wärmepumpe behält SollwertPV sonst unbegrenzt).
+    if (!this.startGeprueft) {
+      this.startGeprueft = true;
+      if (row.sollwert_pv_w > 0 && !this.pv && this.autoPv === 0) {
+        try {
+          await this.io.write(40002, 0);
+          row.sollwert_pv_w = 0;
+          await this.event('pv', 'Alte PV-Vorgabe nach dem Neustart des Collectors auf 0 gesetzt', { register: 40002, wert: 0 });
+        } catch (e) { this.log('WP: alte Vorgabe nicht zurückgesetzt:', e.message); }
+      }
+    }
 
     if (this.db?.enabled) {
       try {
@@ -368,7 +414,10 @@ export class WaermepumpeSync {
 
   /** Test-Vorgabe SollwertPV halten (jede Minute neu schreiben, geht nicht ins EEPROM) und nach Ablauf auf 0 setzen */
   async pvHalten(now) {
-    if (!this.pv) return;
+    if (!this.pv) {
+      if (this.autoPv > 0) await this.io.write(40002, this.autoPv);
+      return;
+    }
     if (now >= this.pv.bis) {
       await this.io.write(40002, 0);
       await this.event('einstellung', 'SollwertPV: Testzeit abgelaufen, Vorgabe aus', { register: 40002, wert: 0 });

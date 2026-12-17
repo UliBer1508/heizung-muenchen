@@ -42,8 +42,8 @@ const TEMPS = [
   { reg: 42104, key: 'ww_absenk', label: 'Warmwasser Absenk', min: 30, max: 60 },
 ];
 const CMD_STATUS = { offen: ['wartet', 'sun'], erledigt: ['erledigt', 'green'], fehler: ['Fehler', 'rose'], ersetzt: ['ersetzt', 'neutral'], abgelaufen: ['abgelaufen', 'rose'] };
-const EV_TON = { verbunden: 'green', getrennt: 'rose', stoerung: 'rose', stoerung_weg: 'green', status: 'neutral', einstellung: 'sun', fehler: 'rose' };
-const EV_LABEL = { verbunden: 'Verbunden', getrennt: 'Getrennt', stoerung: 'Störung', stoerung_weg: 'Störung weg', status: 'Betrieb', einstellung: 'Einstellung', fehler: 'Fehler' };
+const EV_TON = { verbunden: 'green', getrennt: 'rose', stoerung: 'rose', stoerung_weg: 'green', status: 'neutral', einstellung: 'sun', fehler: 'rose', pv: 'sun' };
+const EV_LABEL = { verbunden: 'Verbunden', getrennt: 'Getrennt', stoerung: 'Störung', stoerung_weg: 'Störung weg', status: 'Betrieb', einstellung: 'Einstellung', fehler: 'Fehler', pv: 'PV-Automatik' };
 
 const num = (v) => (v == null ? null : Number(v));
 const zahl = (v, d = 1) => (v == null ? '–' : Number(v).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d }));
@@ -70,13 +70,14 @@ function useWpDaten(settings) {
   const load = useCallback(async () => {
     const seit = new Date(Date.now() - 24 * 3600e3).toISOString();
     const heute = berlinMitternacht();
-    const [st, rd, ev, cmd, en] = await Promise.all([
+    const [st, rd, ev, cmd, en, pv] = await Promise.all([
       supabase.from('muc_wp_status').select('*').eq('id', 1).maybeSingle(),
       supabase.from('muc_wp_readings').select('ts,aussen_c,status_wp,stoerung,leistung_pct,vorlauf_c,ruecklauf_c,ww_ist_c,sollwert_pv_w')
         .gte('ts', seit).order('ts', { ascending: true }).limit(2000),
       supabase.from('muc_wp_events').select('*').order('ts', { ascending: false }).limit(40),
       supabase.from('muc_wp_commands').select('*').order('id', { ascending: false }).limit(12),
       supabase.from('muc_energy_readings').select('ts,consumption_w,car_w').gte('ts', heute.toISOString()).order('ts').limit(1600),
+      supabase.from('muc_wp_pv').select('*').order('ts', { ascending: false }).limit(60),
     ]);
     const err = [st, rd, ev, cmd].find((r) => r.error);
     if (err) { setError(err.error.message); return; }
@@ -84,7 +85,8 @@ function useWpDaten(settings) {
     const grund = Number(settings?.baseload_w ?? 350);
     const heizKwh = (en.data || []).reduce((s, r) => s + Math.max(0, (r.consumption_w ?? 0) - (r.car_w ?? 0) - grund) / 60000, 0);
     setError(null);
-    setD({ status: st.data, readings: rd.data || [], events: ev.data || [], commands: cmd.data || [], heizKwh: en.error ? null : heizKwh });
+    setD({ status: st.data, readings: rd.data || [], events: ev.data || [], commands: cmd.data || [], heizKwh: en.error ? null : heizKwh,
+      pvLog: pv.error ? null : pv.data || [] });
   }, [settings?.baseload_w]);
   useEffect(() => {
     load();
@@ -106,7 +108,7 @@ function abschnitte(rows, cond) {
   return out;
 }
 
-export default function Waermepumpe({ settings }) {
+export default function Waermepumpe({ settings, reloadLive }) {
   const { d, error, reload } = useWpDaten(settings);
   if (error) return <div className="alert">Wärmepumpen-Daten nicht ladbar: {error}</div>;
   if (!d) return <div className="muted">Lade Wärmepumpe …</div>;
@@ -120,10 +122,10 @@ export default function Waermepumpe({ settings }) {
       </section>
     );
   }
-  return <Dashboard d={d} reload={reload} />;
+  return <Dashboard d={d} reload={reload} settings={settings} reloadLive={reloadLive} />;
 }
 
-function Dashboard({ d, reload }) {
+function Dashboard({ d, reload, settings, reloadLive }) {
   const st = d.status;
   const by = useMemo(() => Object.fromEntries((st.werte || []).map((w) => [w.key, w])), [st.werte]);
   const w = (k) => by[k]?.wert ?? null;
@@ -216,6 +218,7 @@ function Dashboard({ d, reload }) {
         </div>
 
         <aside className="wp-rechts">
+          <PvAutomatik settings={settings} log={d.pvLog} reload={() => { reloadLive?.(); reload(); }} />
           <Einstellen einst={st.einst || {}} verbunden={verbunden} commands={d.commands} reload={reload} />
           <PvTest pvW={pvW} pvBis={st.pv_bis} verbunden={verbunden} reload={reload} />
         </aside>
@@ -385,6 +388,12 @@ function Einstellen({ einst, verbunden, commands, reload }) {
       </div>
       <div><div className="wp-label">Systembetriebsart</div>{seg(40001, SYS)}</div>
       <div><div className="wp-label">Heizkreis 1 · Betriebsart</div>{seg(41103, HK)}</div>
+      <div className={aktuell[41103] === 0 ? 'wp-hinweis neutral' : 'wp-hinweis'}>
+        <b>Nacht-Absenkung</b> macht die Wärmepumpe selbst: Heizkreis 1 auf <b>Automatik</b>, dann gelten Komfort/Normal/Absenk nach dem
+        Zeitprogramm der Wärmepumpe. Das Zeitprogramm (Uhrzeiten) stellst du einmal am Bedienteil ein – es ist nicht über Modbus erreichbar.
+        {aktuell[41103] != null && aktuell[41103] !== 0 && <> Heute steht Heizkreis 1 auf <b>{(HK.find(([v]) => v === aktuell[41103]) || [null, aktuell[41103]])[1]}</b> –
+          damit senkt die Wärmepumpe nachts nie ab.</>}
+      </div>
       <div className="wp-felder">
         {TEMPS.map((t) => (
           <label key={t.reg} className="field">
@@ -480,6 +489,122 @@ function PvTest({ pvW, pvBis, verbunden, reload }) {
       </div>
       {pvW > 0 && <div className="muted small">Aktiv: {zahl(pvW / 1000)} kW{pvBis ? ` bis ${fmtDateTime(pvBis)}` : ''}</div>}
       {meldung && <div className={meldung.tone}>{meldung.text}</div>}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// PV-Automatik (Collector 0.20, doc/WP-PV-STEUERUNG-2026-12-17.md)
+// Bei Überschuss gibt der Collector der Wärmepumpe genau die übrige Leistung vor (SollwertPV);
+// Stufen: aus · Probe (nur rechnen) · scharf. Die Nacht-Absenkung schaltet die Wärmepumpe selbst (Automatik + Zeitprogramm).
+// ---------------------------------------------------------------------------
+const STUFEN = [['aus', 'Aus'], ['probe', 'Probe'], ['scharf', 'Scharf']];
+const PV_FELDER = [
+  { key: 'wp_pv_max_w', label: 'Höchstens', unit: 'W', min: 500, max: 5000, step: 100 },
+  { key: 'wp_pv_min_w', label: 'Mindestens', unit: 'W', min: 300, max: 3000, step: 100 },
+  { key: 'wp_pv_reserve_w', label: 'Reserve', unit: 'W', min: 0, max: 2000, step: 50 },
+  { key: 'wp_pv_schritt_w', label: 'Ändern ab', unit: 'W', min: 50, max: 2000, step: 50 },
+  { key: 'wp_pv_min_lauf_min', label: 'Mindestlaufzeit', unit: 'min', min: 0, max: 240, step: 5 },
+  { key: 'wp_pv_vorlauf_max_c', label: 'Vorlauf höchstens', unit: '°C', min: 25, max: 55, step: 1 },
+  { key: 'wp_pv_min_kreise', label: 'Offene Kreise mind.', unit: '', min: 0, max: 20, step: 1 },
+];
+const PV_STANDARD = { wp_pv_modus: 'probe', wp_pv_max_w: 3000, wp_pv_min_w: 1000,
+  wp_pv_reserve_w: 200, wp_pv_schritt_w: 200, wp_pv_min_lauf_min: 30, wp_pv_vorlauf_max_c: 40, wp_pv_min_kreise: 3 };
+
+function PvAutomatik({ settings, log, reload }) {
+  const aus = useMemo(() => Object.fromEntries(Object.keys(PV_STANDARD).map((k) => [k, settings?.[k] ?? PV_STANDARD[k]])), [settings]);
+  const [e, setE] = useState(aus);
+  const [busy, setBusy] = useState(false);
+  const [meldung, setMeldung] = useState(null);
+  const ausKey = JSON.stringify(aus);
+  useEffect(() => { setE(aus); }, [ausKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const geaendert = Object.keys(aus).filter((k) => String(e[k]) !== String(aus[k]));
+  const letzte = log?.[0];
+  const fehlt = log == null || settings?.wp_pv_modus === undefined;
+
+  const speichern = async () => {
+    if (e.wp_pv_modus === 'scharf' && aus.wp_pv_modus !== 'scharf'
+      && !window.confirm('PV-Automatik scharf schalten? Der Collector schreibt dann bei Überschuss die Leistungsvorgabe in die Wärmepumpe.')) return;
+    setBusy(true);
+    const patch = Object.fromEntries(geaendert.map((k) => [k, k === 'wp_pv_modus' ? e[k] : Number(e[k])]));
+    const { error } = await supabase.from('muc_settings').update(patch).eq('id', 1);
+    setMeldung(error ? { tone: 'alert', text: error.message } : { tone: 'notice', text: 'Gespeichert – gilt ab dem nächsten Collector-Lauf (≤ 1 min).' });
+    setBusy(false);
+    reload();
+  };
+  const seg = (key, opts) => (
+    <div className="wp-seg" role="group">
+      {opts.map(([v, l]) => (
+        <button key={v} type="button" className={String(e[key]) === String(v) ? 'seg-btn active' : 'seg-btn'} aria-pressed={String(e[key]) === String(v)}
+          onClick={() => setE((x) => ({ ...x, [key]: v }))}>{l}</button>
+      ))}
+    </div>
+  );
+
+  if (fehlt) {
+    return (
+      <section className="card wp-einstellen">
+        <div className="section-title" style={{ marginBottom: 2 }}>PV-Automatik</div>
+        <div className="muted small">Noch nicht eingerichtet: supabase/migration-023-wp-pv-steuerung.sql und Collector 0.20.</div>
+      </section>
+    );
+  }
+  return (
+    <section className="card wp-einstellen">
+      <div>
+        <div className="section-title" style={{ marginBottom: 2 }}>PV-Automatik</div>
+        <div className="muted small">Bei Überschuss bekommt die Wärmepumpe genau die übrige Leistung. „Probe“ rechnet und protokolliert nur.</div>
+      </div>
+      {letzte && (
+        <div className={`wp-pv-jetzt ${letzte.soll_w > 0 ? 'an' : ''}`}>
+          <div><b>{letzte.soll_w > 0 ? `${zahl(letzte.soll_w / 1000)} kW` : 'keine Vorgabe'}</b>
+            <span className="muted small"> · {letzte.modus === 'probe' ? 'Probe' : letzte.modus === 'scharf' ? (letzte.soll_w > 0 ? 'aktiv' : 'scharf') : 'aus'} · {fmtDateTime(letzte.ts)}</span></div>
+          <div className="small">{letzte.grund}</div>
+          <div className="muted small">Überschuss {letzte.ueberschuss_w ?? '–'} W · Heizung {letzte.heiz_w ?? '–'} W · {letzte.offene_kreise ?? '–'} Kreise offen</div>
+        </div>
+      )}
+      <div><div className="wp-label">Leistungsvorgabe bei Überschuss</div>{seg('wp_pv_modus', STUFEN)}</div>
+      <div className="muted small">Scharf erst, wenn Loxone wieder läuft und die Probe ein paar Sonnentage plausibel war.</div>
+      <details className="wp-details">
+        <summary>Grenzen der Leistungsvorgabe</summary>
+        <div className="wp-felder" style={{ marginTop: 10 }}>
+          {PV_FELDER.map((f) => (
+            <label key={f.key} className="field">
+              <span className="small">{f.label}</span>
+              <span className="field-input">
+                <input type="number" min={f.min} max={f.max} step={f.step} value={e[f.key]}
+                  onChange={(x) => setE((y) => ({ ...y, [f.key]: x.target.value }))} />
+                {f.unit && <span className="unit">{f.unit}</span>}
+              </span>
+            </label>
+          ))}
+        </div>
+      </details>
+      <div className="wp-aktionen">
+        <button type="button" className="btn ghost" disabled={busy || !geaendert.length} onClick={() => setE(aus)}>Verwerfen</button>
+        <button type="button" className="btn primary" disabled={busy || !geaendert.length} onClick={speichern}>{busy ? 'Speichere …' : 'Speichern'}</button>
+      </div>
+      {meldung && <div className={meldung.tone}>{meldung.text}</div>}
+      {log?.length > 0 && (
+        <details className="wp-details">
+          <summary>Protokoll ({log.length} Läufe)</summary>
+          <div className="wp-tabelle wp-scroll" style={{ marginTop: 8 }}>
+            <table className="ptable">
+              <thead><tr><th>Zeit</th><th className="num">Übersch.</th><th className="num">Vorgabe</th><th>Grund</th></tr></thead>
+              <tbody>
+                {log.map((r) => (
+                  <tr key={r.ts}>
+                    <td className="mono nowrap">{fmtDateTime(r.ts).split(', ')[1] || fmtDateTime(r.ts)}</td>
+                    <td className="num">{r.ueberschuss_w ?? '–'}</td>
+                    <td className="num">{r.soll_w > 0 ? r.soll_w : '–'}{r.geschrieben ? ' ✓' : ''}</td>
+                    <td className="small">{r.grund}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
     </section>
   );
 }
