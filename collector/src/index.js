@@ -10,6 +10,7 @@ import { Db } from './db.js';
 import { readOutdoorTemp, readEvccState, evccChargePowerFromState } from './extras.js';
 import { TeslaSync } from './tesla.js';
 import { WaermepumpeSync } from './waermepumpe.js';
+import { wpPvPlan, WP_PV_DEFAULTS } from './wp-pv.js';
 import { readFemsForecast } from './fems-rest.js';
 import { Planer } from './planer.js';
 import { planStandAus, planAnwenden, grenzeAus, pvFreiAus } from './plan.js';
@@ -18,7 +19,7 @@ import {
   shouldCaptureDayContext, allocateRooms, trackHeatRuns, dayModeOf, PV_FULL, localMinutes, haltezeitOf,
 } from './logic.js';
 
-const VERSION = '0.19.1';
+const VERSION = '0.20.0';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.STATE_DIR || path.join(here, '..', 'state');
 const cacheFile = path.join(stateDir, 'cache.json');
@@ -128,6 +129,43 @@ async function safeDb(label, fn) {
     await fn();
   } catch (e) {
     log(`DB (${label}):`, e.message);
+  }
+}
+
+// PV-Automatik der Wärmepumpe: Stand zwischen den Läufen
+let wpPvVorher = { soll: 0, seit: null, tiefSeit: null };
+let wpPvTabelleWarnung = false;
+
+async function wpSteuerung({ now, energy, carW, settings, phase, loxoneOk, roomRows }) {
+  const s = { ...WP_PV_DEFAULTS, ...Object.fromEntries(Object.entries(settings).filter(([, v]) => v != null)) };
+  const z = wp.zustand;
+  const offeneKreise = roomRows.filter((r) => r.valve === 1).length;
+
+  // 1) PV-Leistungsvorgabe
+  const plan = wpPvPlan({ now, energy, carW, settings: s, wp: z, offeneKreise, loxoneOk, vorher: wpPvVorher });
+  let geschrieben = false;
+  if (s.wp_pv_modus === 'scharf' && !plan.manuell) {
+    geschrieben = await wp.setAutoPv(plan.soll, plan.grund);
+  } else if (wp.autoPv > 0 && !z.manuell) {
+    // von scharf auf probe/aus umgestellt → eigene Vorgabe zurücknehmen
+    geschrieben = await wp.setAutoPv(0, `Modus ${s.wp_pv_modus}`);
+  }
+  if (s.wp_pv_modus === 'probe' && (plan.start || plan.stop)) {
+    await wp.event('pv', `Probebetrieb: würde ${plan.start ? `Vorgabe ${plan.soll} W setzen` : 'Vorgabe beenden'} (${plan.grund})`);
+  }
+  if (!plan.manuell) wpPvVorher = { soll: plan.soll, seit: plan.seit, tiefSeit: plan.tiefSeit };
+
+  // 2) Protokoll je Lauf (Anzeige im Tab Wärmepumpe)
+  try {
+    await db.insert('muc_wp_pv', [{
+      ts: now.toISOString(), modus: s.wp_pv_modus, phase, ueberschuss_w: plan.ueberschuss, heiz_w: plan.heiz, budget_w: plan.budget,
+      soll_w: plan.soll, offene_kreise: offeneKreise, geschrieben, grund: plan.grund,
+    }]);
+    wpPvTabelleWarnung = false;
+  } catch (e) {
+    if (!wpPvTabelleWarnung) log(/muc_wp_pv|PGRST205|42P01/.test(e.message)
+      ? 'Hinweis: Tabelle muc_wp_pv fehlt – supabase/migration-023-wp-pv-steuerung.sql ausführen' : `WP-Protokoll: ${e.message}`);
+    wpPvTabelleWarnung = true;
   }
 }
 
@@ -388,6 +426,16 @@ async function tick() {
   const teslaWarnung = await tesla.tick({ now, state: evccState });
   if (teslaWarnung) errors.push(teslaWarnung);
 
+  // 4c) Wärmepumpe: PV-Überschuss als Leistungsvorgabe (0.20, doc/WP-PV-STEUERUNG-2026-12-17.md)
+  //     Stufen: aus · probe (nur rechnen und protokollieren) · scharf
+  if (wp.enabled) {
+    try {
+      await wpSteuerung({ now, energy, carW, settings, phase, loxoneOk, roomRows });
+    } catch (e) {
+      log('WP-Steuerung:', e.message);
+    }
+  }
+
   // 5) Speichern
   if (latest) {
     const row = {
@@ -485,7 +533,10 @@ async function tick() {
     await safeDb('cleanup', async () => {
       await db.delete('muc_energy_readings', `ts=lt.${before}`);
       await db.delete('muc_room_readings', `ts=lt.${before}`);
-      if (wp.enabled) await db.delete('muc_wp_readings', `ts=lt.${before}`).catch(() => {});
+      if (wp.enabled) {
+        await db.delete('muc_wp_readings', `ts=lt.${before}`).catch(() => {});
+        await db.delete('muc_wp_pv', `ts=lt.${before}`).catch(() => {});
+      }
     });
   }
 
