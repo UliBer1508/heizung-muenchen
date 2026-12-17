@@ -185,9 +185,9 @@ function Dashboard({ d, reload, settings, reloadLive }) {
         </div>
       </section>
 
-      <div className="wp-spalten">
-        <div className="wp-links">
-          <section className="card">
+      {/* Dashboard-Raster (17.12.2026): Jetzt · Steuerung · Einstellen · Energie/Ereignisse */}
+      <div className="wp-reihe jetzt">
+          <section className="card wp-kreislauf">
             <div className="section-title">Kreislauf jetzt</div>
             <div className="wp-kreis">
               <div className="wp-box">
@@ -211,18 +211,21 @@ function Dashboard({ d, reload, settings, reloadLive }) {
               </div>
             </div>
           </section>
-
           <Verlauf readings={d.readings} />
-          <Energie by={by} heizKwh={d.heizKwh} />
-          <Ereignisse events={d.events} />
-        </div>
+      </div>
 
-        <aside className="wp-rechts">
-          <ZeitplanHk settings={settings} einst={st.einst || {}} log={d.pvLog} reload={() => { reloadLive?.(); reload(); }} />
-          <PvAutomatik settings={settings} log={d.pvLog} reload={() => { reloadLive?.(); reload(); }} />
-          <Einstellen einst={st.einst || {}} verbunden={verbunden} commands={d.commands} reload={reload} />
-          <PvTest pvW={pvW} pvBis={st.pv_bis} verbunden={verbunden} reload={reload} />
-        </aside>
+      <div className="wp-abschnitt">Steuerung</div>
+      <div className="wp-reihe drei">
+        <ZeitplanHk settings={settings} einst={st.einst || {}} log={d.pvLog} reload={() => { reloadLive?.(); reload(); }} />
+        <PvAutomatik settings={settings} log={d.pvLog} reload={() => { reloadLive?.(); reload(); }} />
+        <PvTest pvW={pvW} pvBis={st.pv_bis} verbunden={verbunden} reload={reload} />
+      </div>
+
+      <Einstellen einst={st.einst || {}} verbunden={verbunden} commands={d.commands} reload={reload} />
+
+      <div className="wp-reihe zwei">
+        <Energie by={by} heizKwh={d.heizKwh} />
+        <Ereignisse events={d.events} />
       </div>
 
       <Klappkarte id="wp-register" titel="Alle Werte (Modbus-Register)" sub="Weishaupt-Datenpunktliste 83807301" standardAuf={false}
@@ -384,15 +387,20 @@ function Einstellen({ einst, verbunden, commands, reload }) {
   return (
     <section className="card wp-einstellen">
       <div>
-        <div className="section-title" style={{ marginBottom: 2 }}>Einstellen</div>
+        <div className="section-title" style={{ marginBottom: 2 }}>Einstellen · Werte in der Wärmepumpe</div>
         <div className="muted small">Erst „Änderungen senden“ schreibt in die Wärmepumpe. „·“ = aktueller Wert.</div>
       </div>
+      <div className="wp-einst-grid">
+      <div className="wp-gruppe">
       <div><div className="wp-label">Systembetriebsart</div>{seg(40001, SYS)}</div>
       <div><div className="wp-label">Heizkreis 1 · Betriebsart</div>{seg(41103, HK)}</div>
       <div className="wp-hinweis neutral">
-        Die Umschaltung Tag/Nacht übernimmt der <b>Zeitplan Heizkreis 1</b> (oben). Hier stellst du die Temperaturen ein, die die
+        Die Umschaltung Tag/Nacht übernimmt der <b>Zeitplan Heizkreis 1</b> (unter Steuerung). Hier stellst du die Temperaturen ein, die die
         Wärmepumpe in Komfort, Normal und Absenk anstrebt. Das Zeitprogramm am Bedienteil ist nicht über Modbus erreichbar.
       </div>
+      </div>
+      <div className="wp-gruppe">
+      <div className="wp-label">Temperaturen</div>
       <div className="wp-felder">
         {TEMPS.map((t) => (
           <label key={t.reg} className="field">
@@ -405,11 +413,13 @@ function Einstellen({ einst, verbunden, commands, reload }) {
           </label>
         ))}
       </div>
+      {fehler.length > 0 && <div className="alert">Bereich: {fehler.join(' · ')}</div>}
       <button type="button" className="btn wp-push" disabled={!verbunden || busy}
         onClick={() => senden([{ reg: 42102, wert: 30 }])}>
         Warmwasser jetzt laden · 30 min{einst.ww_push?.roh > 0 ? ` (läuft: ${einst.ww_push.text})` : ''}
       </button>
-      {fehler.length > 0 && <div className="alert">Bereich: {fehler.join(' · ')}</div>}
+      </div>
+      <div className="wp-gruppe">
       <div className="wp-hinweis">
         Jede Einstellung wird im Speicher der Wärmepumpe abgelegt (rund 100.000 Schreibvorgänge Lebensdauer). Die App schreibt nur echte
         Änderungen, höchstens 40 am Tag, und protokolliert jeden Schreibvorgang.
@@ -424,7 +434,7 @@ function Einstellen({ einst, verbunden, commands, reload }) {
       {!verbunden && <div className="muted small">Senden geht erst, wenn die Wärmepumpe wieder verbunden ist.</div>}
       {meldung && <div className={meldung.tone}>{meldung.text}</div>}
       {commands.length > 0 && (
-        <div className="wp-befehle">
+        <div className="wp-befehle wp-scroll-klein">
           <div className="wp-label">Letzte Befehle</div>
           {commands.slice(0, 6).map((c) => {
             const [l, t] = CMD_STATUS[c.status] || [c.status, 'neutral'];
@@ -438,6 +448,8 @@ function Einstellen({ einst, verbunden, commands, reload }) {
           })}
         </div>
       )}
+      </div>
+      </div>
     </section>
   );
 }

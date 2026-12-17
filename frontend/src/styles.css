@@ -652,3 +652,23 @@ select, input[type='number'], input[type='time'], input[type='email'], input[typ
   border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
 .wp-zp-temp { grid-column: 1 / -1; color: var(--muted); }
 .wp-zp-temp b { color: var(--ink); }
+/* Dashboard-Raster Tab Wärmepumpe (17.12.2026): Karten nebeneinander statt untereinander */
+.wp-reihe { display: grid; gap: 16px; align-items: start; }
+.wp-reihe.jetzt { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+.wp-reihe.zwei { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wp-reihe.drei { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.wp-reihe > .card { margin: 0; height: 100%; box-sizing: border-box; }
+.wp-kreislauf .wp-kreis { flex-direction: column; }
+.wp-kreislauf .wp-box, .wp-kreislauf .wp-leitung { flex: 0 0 auto; }
+.wp-abschnitt { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 4px 0 -6px; }
+.wp-einst-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start; }
+.wp-gruppe { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wp-scroll-klein { max-height: 260px; overflow-y: auto; }
+@media (max-width: 1200px) {
+  .wp-reihe.drei { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wp-einst-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 860px) {
+  .wp-reihe.jetzt, .wp-reihe.zwei, .wp-reihe.drei, .wp-einst-grid { grid-template-columns: minmax(0, 1fr); }
+  .wp-kreislauf .wp-kreis { flex-direction: row; }
+}
