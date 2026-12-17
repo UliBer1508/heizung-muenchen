@@ -672,3 +672,9 @@ select, input[type='number'], input[type='time'], input[type='email'], input[typ
   .wp-reihe.jetzt, .wp-reihe.zwei, .wp-reihe.drei, .wp-einst-grid { grid-template-columns: minmax(0, 1fr); }
   .wp-kreislauf .wp-kreis { flex-direction: row; }
 }
+/* Fehler & Hilfe (17.12.2026) */
+.wp-fehler { border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; background: var(--neutral-bg); }
+.wp-fehler.rose { background: var(--rose-bg); }
+.wp-fehler.sun { background: var(--sun-bg); }
+.wp-fehler.green { background: var(--green-bg); }
+.wp-liste { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
