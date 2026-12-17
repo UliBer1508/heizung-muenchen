@@ -1,4 +1,4 @@
-// PV-Überschuss in die Wärmepumpe (Collector 0.20, 17.12.2026)
+// PV-Überschuss in die Wärmepumpe (Collector 0.20) und Zeitplan Heizkreis 1 (Collector 0.21, 17.12.2026)
 // Doku: doc/WP-PV-STEUERUNG-2026-12-17.md
 //
 // Uli 17.12.2026: „Jetzt haben wir die WP drin, wir haben FENECON und wissen, wann PV-Überschuss da ist – was machen wir
@@ -8,10 +8,11 @@
 //    die übrig ist. Budget = Überschuss (wie Modell a: Einspeisung + Akkuladung ab pv_min_soc) + was die Heizung
 //    gerade schon zieht. Mindestlaufzeit gegen Takten, Änderungen erst ab „Schritt“, Ende erst nach der Haltezeit.
 //    Stufen: aus · probe (rechnen und protokollieren, nichts schreiben) · scharf.
-// Nacht-Absenkung: Uli 17.12.2026 – „die App soll dies einstellen, aber nicht jeden Tag, sondern die Einstellungen werden über
-// die App in die WP geschrieben“. Die Wärmepumpe schaltet selbst (Heizkreis 1 auf Automatik, Zeitprogramm am Bedienteil –
-// das Zeitprogramm ist nicht in der Modbus-Liste). Deshalb hier keine tägliche Umschaltung.
-import { surplusW } from './logic.js';
+// Zeitplan Heizkreis 1 (0.21): Uli 17.12.2026 „ich möchte die Absenkung zeitlich bestimmen“ → „ja so bauen und ich will alle
+// Parameter in der App sehen“. Das Zeitprogramm der Wärmepumpe ist nicht über Modbus erreichbar, deshalb schaltet die App
+// die Betriebsart (41103) zu ihren eigenen Zeiten: Abend ab bis Morgen ab → Nacht-Wert (Absenk), sonst Tag-Wert (Normal).
+// 2 Schreibvorgänge am Tag (EEPROM ≈ 100.000). Stufen wie die PV-Automatik: aus · probe · scharf.
+import { surplusW, PHASES } from './logic.js';
 
 export const WP_PV_DEFAULTS = Object.freeze({
   wp_pv_modus: 'probe',
@@ -22,7 +23,12 @@ export const WP_PV_DEFAULTS = Object.freeze({
   wp_pv_min_lauf_min: 30,   // Mindestlaufzeit nach dem Start (gegen Takten)
   wp_pv_vorlauf_max_c: 40,  // darüber keine Vorgabe (Fußbodenheizung, Wirkungsgrad)
   wp_pv_min_kreise: 3,      // so viele Heizkreise müssen offen sein (sonst geht die Wärme nirgends hin)
+  wp_hk_modus: 'probe',
+  wp_hk_tag: 2,             // Heizkreis 1 tagsüber: 2 Normal
+  wp_hk_nacht: 3,           // Abend und Nacht: 3 Absenk
 });
+
+export const HK_TEXT = ['Automatik', 'Komfort', 'Normal', 'Absenk', 'Standby'];
 
 const SPERRE = new Set([2, 10, 29, 30, 33, 34]);
 const kw = (w) => `${(w / 1000).toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kW`;
@@ -87,4 +93,23 @@ export function wpPvPlan({ now, energy, carW = 0, settings, wp, offeneKreise, lo
   }
   const soll = Math.abs(ziel - prev) < s.wp_pv_schritt_w ? prev : ziel;
   return { soll, seit: vorher.seit, tiefSeit: null, budget, ueberschuss, heiz, grund: `Überschuss ${ueberschuss} W, Heizung ${heiz} W → Vorgabe ${kw(soll)}`, start: false, stop: false };
+}
+
+/**
+ * Zeitplan Heizkreis 1: Abend und Nacht (evening_start … morning_end) → Nacht-Wert, sonst Tag-Wert.
+ * @returns { soll, aktuell, aendern, nacht, grund }
+ */
+export function wpHkPlan({ phase, settings, aktuell, wp }) {
+  const s = { ...WP_PV_DEFAULTS, ...settings };
+  const nacht = phase === PHASES.NACHT || phase === PHASES.ABEND;
+  const soll = Number(nacht ? s.wp_hk_nacht : s.wp_hk_tag);
+  const name = (v) => HK_TEXT[v] ?? String(v);
+  const zeit = nacht ? `Abend/Nacht (ab ${s.evening_start ?? '17:00'})` : `Tag (ab ${s.morning_end ?? '09:00'})`;
+  if (s.wp_hk_modus === 'aus') return { soll, aktuell, aendern: false, nacht, grund: 'Zeitplan aus' };
+  if (!wp?.verbunden || aktuell == null) return { soll, aktuell, aendern: false, nacht, grund: 'Wärmepumpe nicht verbunden' };
+  const aendern = aktuell !== soll;
+  return {
+    soll, aktuell, aendern, nacht,
+    grund: aendern ? `${zeit}: Heizkreis 1 ${name(aktuell)} → ${name(soll)}` : `${zeit}: Heizkreis 1 steht auf ${name(soll)}`,
+  };
 }

@@ -1,6 +1,6 @@
 {
   "name": "heizung-muenchen-collector",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "private": true,
   "description": "Liest FENECON, Loxone und die Wärmepumpe, steuert die Raum-Sollwerte nach PV-Überschuss",
   "type": "module",
