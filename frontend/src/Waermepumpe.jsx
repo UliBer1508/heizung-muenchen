@@ -10,6 +10,7 @@ import {
 import { supabase } from './supabase.js';
 import { Klappkarte } from './Klapp.jsx';
 import { fmtDateTime, fmtT } from './lib.js';
+import { FEHLER_GRUPPEN, ALLGEMEIN, STATUS_HILFE, HANDBUCH_URL, fehlerInfo } from './wpFehler.js';
 
 export const WP_STATUS = [
   'Undefiniert', 'Relaistest', 'Notaus', 'Diagnose', 'Handbetrieb', 'Handbetrieb Heizen', 'Handbetrieb Kühlen',
@@ -70,7 +71,7 @@ function useWpDaten(settings) {
   const load = useCallback(async () => {
     const seit = new Date(Date.now() - 24 * 3600e3).toISOString();
     const heute = berlinMitternacht();
-    const [st, rd, ev, cmd, en, pv] = await Promise.all([
+    const [st, rd, ev, cmd, en, pv, fev, fcodes] = await Promise.all([
       supabase.from('muc_wp_status').select('*').eq('id', 1).maybeSingle(),
       supabase.from('muc_wp_readings').select('ts,aussen_c,status_wp,stoerung,leistung_pct,vorlauf_c,ruecklauf_c,ww_ist_c,sollwert_pv_w')
         .gte('ts', seit).order('ts', { ascending: true }).limit(2000),
@@ -78,6 +79,10 @@ function useWpDaten(settings) {
       supabase.from('muc_wp_commands').select('*').order('id', { ascending: false }).limit(12),
       supabase.from('muc_energy_readings').select('ts,consumption_w,car_w').gte('ts', heute.toISOString()).order('ts').limit(1600),
       supabase.from('muc_wp_pv').select('*').order('ts', { ascending: false }).limit(60),
+      supabase.from('muc_wp_events').select('*').in('art', ['stoerung', 'stoerung_weg', 'getrennt', 'verbunden', 'fehler'])
+        .order('ts', { ascending: false }).limit(200),
+      supabase.from('muc_wp_readings').select('ts,fehler,warnung,stoerung').or('fehler.not.is.null,warnung.not.is.null,stoerung.eq.true')
+        .order('ts', { ascending: false }).limit(2000),
     ]);
     const err = [st, rd, ev, cmd].find((r) => r.error);
     if (err) { setError(err.error.message); return; }
@@ -86,7 +91,7 @@ function useWpDaten(settings) {
     const heizKwh = (en.data || []).reduce((s, r) => s + Math.max(0, (r.consumption_w ?? 0) - (r.car_w ?? 0) - grund) / 60000, 0);
     setError(null);
     setD({ status: st.data, readings: rd.data || [], events: ev.data || [], commands: cmd.data || [], heizKwh: en.error ? null : heizKwh,
-      pvLog: pv.error ? null : pv.data || [] });
+      pvLog: pv.error ? null : pv.data || [], fehlerEvents: fev.data || [], fehlerReadings: fcodes.data || [] });
   }, [settings?.baseload_w]);
   useEffect(() => {
     load();
@@ -156,6 +161,8 @@ function Dashboard({ d, reload, settings, reloadLive }) {
           Die Anzeige zeigt den letzten bekannten Stand.
         </div>
       )}
+
+      {stoerung && <FehlerHilfe by={by} statusWp={statusWp} verbunden={verbunden} st={st} d={d} />}
 
       <section className="wp-kacheln" aria-label="Zustand">
         <div className={`card tile tone-${ton}`}>
@@ -227,6 +234,8 @@ function Dashboard({ d, reload, settings, reloadLive }) {
         <Energie by={by} heizKwh={d.heizKwh} />
         <Ereignisse events={d.events} />
       </div>
+
+      {!stoerung && <FehlerHilfe by={by} statusWp={statusWp} verbunden={verbunden} st={st} d={d} />}
 
       <Klappkarte id="wp-register" titel="Alle Werte (Modbus-Register)" sub="Weishaupt-Datenpunktliste 83807301" standardAuf={false}
         sum={`${(st.werte || []).length} Register`}>
@@ -705,6 +714,146 @@ function ZeitplanHk({ settings, einst, log, reload }) {
         <button type="button" className="btn primary" disabled={busy || !geaendert.length} onClick={speichern}>{busy ? 'Speichere …' : 'Speichern'}</button>
       </div>
       {meldung && <div className={meldung.tone}>{meldung.text}</div>}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Fehler & Hilfe (17.12.2026): aktueller Fehler/Warnung/Sperre mit Bedeutung und Abhilfe, Verlauf aller Codes,
+// Nachschlagen. Quelle der Gruppen: wpFehler.js (Handbuch WBB 83315301, Kap. 10.2).
+// ---------------------------------------------------------------------------
+function FehlerKarte({ titel, code, ton }) {
+  const g = fehlerInfo(code);
+  if (!g) return null;
+  return (
+    <div className={`wp-fehler ${ton}`}>
+      <div><b>{titel} {code}</b> · {g.bereich}</div>
+      <div className="small"><span className="muted">Ursache:</span> {g.ursache}</div>
+      <div className="small"><span className="muted">Was tun:</span> {g.abhilfe}</div>
+    </div>
+  );
+}
+
+function FehlerHilfe({ by, statusWp, verbunden, st, d }) {
+  const [code, setCode] = useState('');
+  const fehler = by.fehler && by.fehler.roh !== 65535 ? by.fehler.roh : null;
+  const warnung = by.warnung && by.warnung.roh !== 65535 ? by.warnung.roh : null;
+  const stoermeldung = by.stoermeldung?.roh === 0;
+  const sperre = STATUS_HILFE[statusWp];
+  const gesucht = code.trim() ? fehlerInfo(Number(code)) : null;
+
+  // Verlauf: je Code erstes/letztes Auftreten und Minuten
+  const codes = useMemo(() => {
+    const m = new Map();
+    for (const r of d.fehlerReadings || []) {
+      for (const [art, c] of [['Fehler', r.fehler], ['Warnung', r.warnung]]) {
+        if (c == null) continue;
+        const k = `${art}-${c}`;
+        const e = m.get(k) || { art, code: c, n: 0, erstes: r.ts, letztes: r.ts };
+        e.n += 1;
+        if (r.ts < e.erstes) e.erstes = r.ts;
+        if (r.ts > e.letztes) e.letztes = r.ts;
+        m.set(k, e);
+      }
+    }
+    return [...m.values()].sort((a, b) => (a.letztes < b.letztes ? 1 : -1));
+  }, [d.fehlerReadings]);
+  const ausfaelle = (d.fehlerEvents || []).filter((e) => e.art === 'getrennt' || e.art === 'stoerung');
+
+  return (
+    <section className="card">
+      <div className="wp-kopf" style={{ marginBottom: 12 }}>
+        <div>
+          <div className="section-title" style={{ marginBottom: 2 }}>Fehler &amp; Hilfe</div>
+          <div className="muted small">Fehler- und Warncodes der Wärmepumpe mit Bedeutung und Abhilfe · genauer Eintrag: Handbuch Kap. 10.2</div>
+        </div>
+        <a className="btn small" href={HANDBUCH_URL} target="_blank" rel="noreferrer">Handbuch WBB (PDF)</a>
+      </div>
+      <div className="wp-einst-grid">
+        <div className="wp-gruppe">
+          <div className="wp-label">Jetzt</div>
+          {!verbunden && (
+            <div className="wp-fehler rose">
+              <div><b>Keine Verbindung</b> · Modbus</div>
+              <div className="small"><span className="muted">Letzter Fehler:</span> {st.fehler_text || '–'}</div>
+              <div className="small"><span className="muted">Was tun:</span> Wärmepumpe an? Netzwerkkabel, IP 192.168.188.141, am Bedienteil Modbus TCP „Ein“ (Netzwerk 192.168.188.0 / 255.255.255.0).</div>
+            </div>
+          )}
+          <FehlerKarte titel="Fehler" code={fehler} ton="rose" />
+          <FehlerKarte titel="Warnung" code={warnung} ton="sun" />
+          {stoermeldung && fehler == null && (
+            <div className="wp-fehler rose"><div><b>Störmeldung aktiv</b> (ohne Code)</div>
+              <div className="small">Am Bedienteil nachsehen, welcher Fehler angezeigt wird.</div></div>
+          )}
+          {sperre && (
+            <div className={`wp-fehler ${[8, 15, 16].includes(statusWp) ? 'neutral' : 'sun'}`}>
+              <div><b>{sperre.name}</b> (Status {statusWp})</div>
+              <div className="small">{sperre.text}</div>
+              <div className="small"><span className="muted">Was tun:</span> {sperre.abhilfe}</div>
+            </div>
+          )}
+          {verbunden && fehler == null && warnung == null && !stoermeldung && !sperre && (
+            <div className="wp-fehler green"><b>Kein Fehler, keine Warnung.</b></div>
+          )}
+          <ul className="wp-liste small">{ALLGEMEIN.map((t) => <li key={t}>{t}</li>)}</ul>
+        </div>
+
+        <div className="wp-gruppe">
+          <div className="wp-label">Bisher aufgetreten</div>
+          {codes.length === 0 ? <div className="muted small">Seit Beginn der Aufzeichnung (16.12.2026) kein Fehler- oder Warncode.</div> : (
+            <div className="wp-tabelle wp-scroll-klein">
+              <table className="ptable">
+                <thead><tr><th>Code</th><th>Bedeutung</th><th>zuletzt</th></tr></thead>
+                <tbody>
+                  {codes.map((c) => (
+                    <tr key={`${c.art}${c.code}`}>
+                      <td className="nowrap"><span className={`pill ${c.art === 'Fehler' ? 'rose' : 'sun'}`}>{c.art} {c.code}</span></td>
+                      <td className="small">{fehlerInfo(c.code)?.bereich}</td>
+                      <td className="mono nowrap small">{fmtDateTime(c.letztes)}<br /><span className="muted">{c.n} min</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="wp-label" style={{ marginTop: 6 }}>Ausfälle und Störungen</div>
+          {ausfaelle.length === 0 ? <div className="muted small">Keine.</div> : (
+            <div className="wp-tabelle wp-scroll-klein">
+              <table className="ptable">
+                <tbody>
+                  {ausfaelle.map((e) => (
+                    <tr key={e.id}><td className="mono nowrap small">{fmtDateTime(e.ts)}</td><td className="small">{e.text}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="wp-gruppe">
+          <div className="wp-label">Code nachschlagen</div>
+          <label className="field"><span className="small">Code vom Bedienteil</span>
+            <input inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ''))} placeholder="z. B. 15" /></label>
+          {gesucht && <FehlerKarte titel="Code" code={Number(code)} ton="neutral" />}
+          <details className="wp-details">
+            <summary>Alle Code-Gruppen</summary>
+            <div className="wp-tabelle wp-scroll-klein" style={{ marginTop: 8 }}>
+              <table className="ptable">
+                <thead><tr><th>Codes</th><th>Bereich und Abhilfe</th></tr></thead>
+                <tbody>
+                  {FEHLER_GRUPPEN.map((g) => (
+                    <tr key={g.von}>
+                      <td className="mono nowrap">{g.von === g.bis ? g.von : `${g.von}–${g.bis}`}</td>
+                      <td className="small"><b>{g.bereich}</b><br />{g.abhilfe}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          <div className="muted small">Kundendienst: mit Fehlercode, Gerätetyp (Biblock WBB 12-B-RMD-AI) und Uhrzeit anrufen.</div>
+        </div>
+      </div>
     </section>
   );
 }
