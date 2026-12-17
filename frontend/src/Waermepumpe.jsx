@@ -223,7 +223,7 @@ function Dashboard({ d, reload }) {
 
       <Klappkarte id="wp-register" titel="Alle Werte (Modbus-Register)" sub="Weishaupt-Datenpunktliste 83807301" standardAuf={false}
         sum={`${(st.werte || []).length} Register`}>
-        <div className="wp-tabelle">
+        <div className="wp-tabelle wp-scroll" tabIndex={0} aria-label="Alle Register, scrollbar">
           <table className="ptable">
             <thead><tr><th>Register</th><th>Bezeichnung</th><th>Bereich</th><th className="num">Roh</th><th>Wert</th></tr></thead>
             <tbody>
@@ -305,13 +305,13 @@ function Ereignisse({ events }) {
   return (
     <Klappkarte id="wp-ereignisse" titel="Ereignisse" sum={`${events.length} Einträge`}>
       {events.length === 0 ? <div className="muted">Noch keine Ereignisse.</div> : (
-        <div className="wp-tabelle">
+        <div className="wp-tabelle wp-scroll" tabIndex={0} aria-label="Ereignisse, scrollbar">
           <table className="ptable">
             <thead><tr><th>Zeit</th><th>Ereignis</th><th>Details</th></tr></thead>
             <tbody>
               {events.map((e) => (
                 <tr key={e.id}>
-                  <td className="mono">{fmtDateTime(e.ts)}</td>
+                  <td className="mono nowrap">{fmtDateTime(e.ts)}</td>
                   <td><span className={`pill ${EV_TON[e.art] || 'neutral'}`}>{EV_LABEL[e.art] || e.art}</span></td>
                   <td>{e.text}</td>
                 </tr>

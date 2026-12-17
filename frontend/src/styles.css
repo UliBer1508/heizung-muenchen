@@ -634,3 +634,7 @@ select, input[type='number'], input[type='time'], input[type='email'], input[typ
 .wp-befehl { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; font-size: 13px; }
 .wp-zeile { display: flex; justify-content: space-between; }
 .wp-einstellen input[type=range] { accent-color: var(--accent); width: 100%; }
+/* Ereignisse und Register: feste Höhe, eigener Scrollbalken, Kopfzeile bleibt stehen (17.12.2026) */
+.wp-scroll { max-height: 360px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; }
+.wp-scroll .ptable thead th { position: sticky; top: 0; background: var(--card); z-index: 1; }
+.wp-tabelle .nowrap { white-space: nowrap; }
