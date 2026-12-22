@@ -7,6 +7,8 @@ import { fmtDateTime, fmtT, fmtTime } from './lib.js';
 
 const num = (v, d = 1) => (v == null ? '–' : Number(v).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d }));
 const PARAM = { temp_night: 'Min', temp_pv: 'PV-Max', seq_off_delta: 'Spanne' };
+// Lösungen ohne Temperaturwert: nur Ja oder Nein (migration-026)
+const OHNE_WERT = ['raeume_an', 'wp_hk_nacht', 'nacht_frueh_aus'];
 const STATUS = {
   genehmigt: { label: 'Übernommen', tone: 'green' },
   geaendert: { label: 'Mit eigenem Wert übernommen', tone: 'green' },
@@ -52,22 +54,25 @@ function Suggestion({ s, roomName, onDone }) {
   };
 
   const isHint = s.kind === 'hinweis';
+  const isInfo = s.kind === 'info';
+  const nurSehen = isHint || isInfo;
+  const ohneWert = OHNE_WERT.includes(s.param);
   return (
-    <div className={`ki-item ${isHint ? 'tone-rose' : s.kind === 'ruecknahme' ? 'tone-sun' : 'tone-cool'}`}>
+    <div className={`ki-item ${isHint ? 'tone-rose' : isInfo || s.kind === 'ruecknahme' ? 'tone-sun' : 'tone-cool'}`}>
       <div className="ki-title">{s.title}</div>
       {s.what && (
         <div className="ki-row"><span className="ki-label">Was sich ändert</span><span>{s.what}</span></div>
       )}
       {s.why && (
-        <div className="ki-row"><span className="ki-label">{isHint ? 'Was los ist' : 'Warum'}</span><span>{s.why}</span></div>
+        <div className="ki-row"><span className="ki-label">{nurSehen ? 'Was los ist' : 'Warum'}</span><span>{s.why}</span></div>
       )}
       {s.effect && (
-        <div className="ki-row"><span className="ki-label">{isHint ? 'Was tun' : 'Was es bringt – und kostet'}</span><span>{s.effect}</span></div>
+        <div className="ki-row"><span className="ki-label">{isHint ? 'Was tun' : isInfo ? 'Lösung' : 'Was es bringt – und kostet'}</span><span>{s.effect}</span></div>
       )}
-      {!isHint && s.days != null && (
+      {!nurSehen && s.days != null && (
         <div className="muted small">Grundlage: {s.days} {s.rule === 'absenk_fehlt' ? 'Nächte' : 'Tage'} · {roomName || 'ganzes Haus'}</div>
       )}
-      {isHint && <div className="muted small">seit {fmtDateTime(s.created_at)}</div>}
+      {nurSehen && <div className="muted small">seit {fmtDateTime(s.created_at)}</div>}
 
       {mode === 'wert' && (
         <div className="ki-input">
@@ -76,7 +81,7 @@ function Suggestion({ s, roomName, onDone }) {
           </label>
         </div>
       )}
-      {mode === 'nein' && !isHint && (
+      {mode === 'nein' && !nurSehen && (
         <div className="ki-input">
           <label>Grund (optional)
             <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="z. B. im Bad bewusst gleich" />
@@ -85,12 +90,12 @@ function Suggestion({ s, roomName, onDone }) {
       )}
 
       <div className="ki-actions">
-        {isHint ? (
+        {nurSehen ? (
           <button className="btn small" disabled={busy} onClick={() => decide('nein')}>Gesehen, ausblenden</button>
         ) : mode === null ? (
           <>
             <button className="btn primary small" disabled={busy} onClick={() => decide('ja')}>Ja, übernehmen</button>
-            <button className="btn small" disabled={busy} onClick={() => setMode('wert')}>Anderer Wert</button>
+            {!ohneWert && <button className="btn small" disabled={busy} onClick={() => setMode('wert')}>Anderer Wert</button>}
             <button className="btn ghost small" disabled={busy} onClick={() => setMode('nein')}>Nein</button>
           </>
         ) : mode === 'wert' ? (
@@ -208,9 +213,10 @@ export default function Ki({ rooms, onChanged }) {
   const hints = open.filter((s) => s.kind === 'hinweis');
   const decide = open.filter((s) => s.kind === 'vorschlag' || s.kind === 'ruecknahme')
     .sort((a, b) => (a.kind === 'ruecknahme' ? -1 : 0) - (b.kind === 'ruecknahme' ? -1 : 0));
-  const weekAgo = Date.now() - 7 * 86400000;
-  const infos = state.sug.filter((s) => s.kind === 'info' && new Date(s.created_at).getTime() > weekAgo);
-  const reports = state.sug.filter((s) => s.effect_text && s.kind !== 'hinweis' && new Date(s.effect_at).getTime() > weekAgo);
+  // Nur was jetzt noch gilt – Erledigtes schließt und löscht die Datenbank selbst (muc_ki_aufraeumen)
+  const infos = open.filter((s) => s.kind === 'info');
+  const zweiTage = Date.now() - 2 * 86400000;
+  const reports = state.sug.filter((s) => s.effect_text && s.kind !== 'hinweis' && new Date(s.effect_at).getTime() > zweiTage);
   const history = state.sug.filter((s) => s.status !== 'offen' && s.kind !== 'info');
 
   return (
@@ -238,19 +244,21 @@ export default function Ki({ rooms, onChanged }) {
           : <div className="ki-list">{decide.map((s) => <Suggestion key={s.id} s={s} roomName={roomName[s.room_id]} onDone={done} />)}</div>}
       </Klappkarte>
 
-      {(reports.length > 0 || infos.length > 0) && (
-        <Klappkarte id="ki-info" titel="Zur Info" sub="nichts zu tun" sum={`${reports.length + infos.length} Einträge`}>
+      {infos.length > 0 && (
+        <Klappkarte id="ki-probleme" titel={`Probleme und Lösungen (${infos.length})`} sub="verschwindet von selbst, wenn es behoben ist" sum={`${infos.length} offen`}>
+          <div className="ki-list">
+            {infos.map((s) => <Suggestion key={s.id} s={s} roomName={roomName[s.room_id]} onDone={done} />)}
+          </div>
+        </Klappkarte>
+      )}
+
+      {reports.length > 0 && (
+        <Klappkarte id="ki-info" titel="Hat es gewirkt?" sub="Wirkung übernommener Änderungen" sum={`${reports.length} ${reports.length === 1 ? 'Bericht' : 'Berichte'}`}>
           <div className="insights">
             {reports.map((s) => (
-              <div key={`r${s.id}`} className={`insight ${/schlechter/.test(s.effect_text) ? 'tone-rose' : 'tone-green'}`}>
+              <div key={`r${s.id}`} className={`insight ${/schlechter/.test(s.effect_text) ? 'tone-rose' : /keine klare/.test(s.effect_text) ? 'tone-cool' : 'tone-green'}`}>
                 <div className="insight-title">Wirkungsbericht</div>
                 <div className="small">{s.effect_text}</div>
-              </div>
-            ))}
-            {infos.map((s) => (
-              <div key={s.id} className="insight tone-cool">
-                <div className="insight-title">{s.title}</div>
-                <div className="small">{s.why}</div>
               </div>
             ))}
           </div>

@@ -71,9 +71,15 @@ Wirkungsbericht 3 Tage nach dem Übernehmen: Öffnungen je Raum und Tag vorher/n
 
 Hinweise erscheinen als rote Leiste über jeder Seite und im Tab KI. „Gesehen, ausblenden“ blendet für 24 h aus.
 
+## 4a. Probleme und Lösungen (22.12.2026, migration-026)
+
+Eine Meldung je **Ursache** statt einer je Raum, alle 15 min neu geprüft, mit Lösung (Knopf „Ja“ oder genaue Anweisung).
+Was nicht mehr gilt, schließt sich und wird gelöscht. Ersetzt die Infos „wird nachts nachgeheizt“, „erreicht seinen
+Sollwert nicht“ und „Erfolgskontrolle früh zu“. Einzelheiten: `doc/KI-PROBLEME-2026-12-22.md`.
+
 ## 5. Bedienung und Betrieb
 
-- Tab **KI**: Hinweise · Zu entscheiden (Ja / Anderer Wert / Nein) · Zur Info · Raummodell · Verlauf.
+- Tab **KI**: Hinweise · Zu entscheiden (Ja / Anderer Wert / Nein) · Probleme und Lösungen · Hat es gewirkt? · Raummodell · Verlauf.
   „Neu analysieren“ rechnet die heutige Analyse sofort neu.
 - Kontrolle in Supabase: `select muc_ki_tick();` · `select * from muc_room_model();` · `select * from muc_room_outlook();`
 - Nächte nachrechnen: `select muc_room_nights_rebuild('2026-10-22', current_date - 1);`
